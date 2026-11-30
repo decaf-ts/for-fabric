@@ -206,33 +206,42 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
         `Event stack not initialized. Ensure that "startListening" is called before attempting this operation.`
       );
 
-    if (!this.adapter || !this.adapter.config)
-      throw new InternalError(`No adapter found. should be impossible`);
+    // This method runs detached from `initialize()`: a late stream can still
+    // iterate after the last observer left. `Adapter.unObserve()` clears
+    // `dispatch.adapter` synchronously, so the stream is ignored instead of
+    // rejecting with an unhandled error.
+    if (!this.adapter || !this.adapter.config) {
+      this.log
+        .for(this.handleEvents)
+        .debug(`No adapter observed for dispatch; ignoring event stream`);
+      return;
+    }
 
+    // Captured for the lifetime of the stream: `this.adapter` is cleared when
+    // the last observer leaves and must not be dereferenced afterwards.
+    const { chaincodeName, channel, mspEventOnly, mspId } =
+      this.adapter.config;
     const ctx =
       ctxArg ||
       (await this.adapter.context(
         OperationKeys.READ,
         {
-          correlationId: this.adapter.config.chaincodeName,
+          correlationId: chaincodeName,
         },
         (this.models && this.models[0]) || (Model as unknown as Constructor)
       ));
+    if (!this.adapter) return;
     const log = this.log.for(this.handleEvents);
 
     log.info(
-      `Listening for incoming events on chaincode "${this.adapter.config.chaincodeName}" on channel "${this.adapter.config.channel}"...`
+      `Listening for incoming events on chaincode "${chaincodeName}" on channel "${channel}"...`
     );
 
     try {
       for await (const evt of this.listeningStack) {
+        if (!this.adapter) break;
         const { table, event, owner } = parseEventName(evt.eventName);
-        if (
-          this.adapter.config?.mspEventOnly &&
-          owner &&
-          owner !== this.adapter.config?.mspId
-        )
-          continue;
+        if (mspEventOnly && owner && owner !== mspId) continue;
         const payload: { id: string; result?: any } = this.parsePayload(
           evt.payload
         );
@@ -256,9 +265,9 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
       }
     } catch (e: any) {
       log.error(
-        `Failed to read event for chaincode "${this.adapter.config.chaincodeName}" on channel "${this.adapter.config.channel}": ${e}`
+        `Failed to read event for chaincode "${chaincodeName}" on channel "${channel}": ${e}`
       );
-      await this.close(ctx);
+      if (this.adapter) await this.close(ctx);
     }
   }
 
@@ -276,30 +285,56 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
     if (!this.adapter)
       throw new InternalError(`No adapter or config observed for dispatch`);
 
-    const syntheticEvents = this.adapter.config.syntheticEvents !== false;
+    // A close() (last observer leaving, shutdown) can supersede this start
+    // while the gateway connection below is being established. Capture the
+    // session and adapter/config so nothing is read from a cleared adapter.
+    const generation = this.currentGeneration();
+    const adapter = this.adapter;
+    const config = adapter.config as PeerConfig;
+    const syntheticEvents = config.syntheticEvents !== false;
 
     if (!syntheticEvents) {
       // Gateway-based chaincode-event subscription (non-synthetic path)
-      const context = await this.adapter.context(
+      const context = await adapter.context(
         "dispatch",
         {
-          correlationId: this.adapter.config.chaincodeName,
+          correlationId: config.chaincodeName,
         },
         Model as any
       );
+      if (this.isSuperseded(generation) || !this.adapter) return;
       const { ctx } = this.logCtx([context], this.initialize);
       const gateway = await FabricClientAdapter.getGateway(
         ctx,
-        this.adapter.config as PeerConfig,
+        config,
         this.client
       );
-      const network = gateway.getNetwork(this.adapter.config.channel);
-      if (!this.adapter)
-        throw new InternalError(`No adapter observed for dispatch`);
-      this.listeningStack = await network.getChaincodeEvents(
-        this.adapter.config.chaincodeName
+      if (this.isSuperseded(generation) || !this.adapter) {
+        try {
+          await (gateway as { close?: () => void }).close?.();
+        } catch {
+          // best effort: the session was abandoned
+        }
+        return;
+      }
+      const network = gateway.getNetwork(config.channel);
+      const listeningStack = await network.getChaincodeEvents(
+        config.chaincodeName
       );
-      this.handleEvents(ctx);
+      if (this.isSuperseded(generation) || !this.adapter) {
+        try {
+          await (listeningStack as { close?: () => void }).close?.();
+        } catch {
+          // best effort: the session was abandoned
+        }
+        return;
+      }
+      this.listeningStack = listeningStack;
+      void this.handleEvents(ctx).catch((e: unknown) =>
+        this.log
+          .for(this.handleEvents)
+          .error(`Failed to process chaincode events: ${e}`)
+      );
     }
 
     // Proxy CRUD methods.

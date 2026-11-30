@@ -31,6 +31,7 @@ const createDispatch = () => {
     error: jest.fn(),
     verbose: jest.fn(),
     info: jest.fn(),
+    debug: jest.fn(),
   };
   Object.defineProperty(dispatch, "log", {
     value: log,
@@ -327,5 +328,92 @@ describe("FabricClientDispatch events", () => {
       mspId, // mspId must NOT appear in the args after id
       expect.anything()
     );
+  });
+
+  it("ignores a late event stream once the adapter is gone", async () => {
+    const { dispatch } = createDispatch();
+
+    dispatch["listeningStack"] = {
+      // eslint-disable-next-line require-yield
+      [Symbol.asyncIterator]: async function* () {
+        throw new Error("the late stream must not be iterated");
+      },
+      close: jest.fn(),
+    };
+
+    await expect(
+      (dispatch as any).handleEvents(createContext())
+    ).resolves.toBeUndefined();
+  });
+
+  it("stops reading the stream when the last observer leaves mid-stream", async () => {
+    const { dispatch } = createDispatch();
+    const adapter = createAdapterStub();
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [{ name: "Fallback" }];
+    const ctx = createContext();
+    mockAdapterLogCtx(ctx);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    dispatch["listeningStack"] = {
+      [Symbol.asyncIterator]: async function* () {
+        yield {
+          eventName: "assets_create_Org1MSP",
+          payload: new TextEncoder().encode(JSON.stringify({ id: "before" })),
+        };
+        await gate;
+        yield {
+          eventName: "assets_update_Org1MSP",
+          payload: new TextEncoder().encode(JSON.stringify({ id: "after" })),
+        };
+      },
+      close: jest.fn(),
+    };
+
+    const handling = (dispatch as any).handleEvents(ctx);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(adapter.refresh).toHaveBeenCalledTimes(1);
+
+    // `Adapter.unObserve()` clears the dispatch adapter synchronously while
+    // the stream keeps iterating.
+    dispatch["adapter"] = undefined;
+    release();
+
+    await expect(handling).resolves.toBeUndefined();
+    expect(adapter.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("abandons the gateway subscription when closed during startup", async () => {
+    const { dispatch } = createDispatch();
+    const adapter = createAdapterStub({ syntheticEvents: false });
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [];
+
+    let releaseGateway!: (gateway: any) => void;
+    const gatewayPromise = new Promise<any>((resolve) => {
+      releaseGateway = resolve;
+    });
+    jest
+      .spyOn(FabricClientAdapter, "getGateway")
+      .mockReturnValue(gatewayPromise as any);
+
+    const initializing = (dispatch as any).initialize();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await dispatch.close();
+
+    const gateway = {
+      close: jest.fn().mockResolvedValue(undefined),
+      getNetwork: jest.fn(),
+    };
+    releaseGateway(gateway);
+    await initializing;
+
+    expect(gateway.getNetwork).not.toHaveBeenCalled();
+    expect(gateway.close).toHaveBeenCalled();
   });
 });
