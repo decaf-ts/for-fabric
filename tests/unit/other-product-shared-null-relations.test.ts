@@ -10,6 +10,8 @@ import { OtherProductShared } from "../../src/contract/trackedModels/OtherProduc
 import { OtherProductImage } from "../../src/contract/trackedModels/OtherProductImage";
 import { OtherProductStrength } from "../../src/contract/trackedModels/OtherProductStrength";
 import { getStubMock, getIdentityMock } from "./ContextMock";
+import { DeterministicSerializer } from "../../src/shared/DeterministicSerializer";
+import { SimpleDeterministicSerializer } from "../../src/shared/SimpleDeterministicSerializer";
 
 /**
  * Null/undefined semantics for `OtherProductShared` relations (unit tests,
@@ -101,6 +103,17 @@ describe("OtherProductShared relation null/undefined semantics", () => {
     return updated;
   }
 
+  function storedProductRecord(): Record<string, any> {
+    for (const collection of Object.values(stub.privateState)) {
+      for (const [key, value] of Object.entries(collection)) {
+        if (key.startsWith("\x00other_product_shared\x00")) {
+          return JSON.parse(Buffer.from(value as any).toString("utf8"));
+        }
+      }
+    }
+    throw new Error("Product record not found in the stub state");
+  }
+
   it("links imageData and strengths on create", async () => {
     await createWithRelations();
     const read = await readProduct();
@@ -111,7 +124,14 @@ describe("OtherProductShared relation null/undefined semantics", () => {
   it("clears imageData when updated with null", async () => {
     await createWithRelations();
     await updateProduct({ imageData: null });
-    expect((await readProduct()).imageData ?? undefined).toBeUndefined();
+    const read = await readProduct();
+    expect(read.imageData ?? undefined).toBeUndefined();
+    expect(storedProductRecord()).not.toHaveProperty("imageData");
+    // The post-update read-back serializes the product: a cleared relation must
+    // not reach the serializer at all.
+    expect(
+      new DeterministicSerializer<OtherProductShared>().serialize(read)
+    ).not.toContain("imageData");
 
     const imageRepo = Repository.forModel(OtherProductImage, adapter.alias);
     await expect(
@@ -137,6 +157,7 @@ describe("OtherProductShared relation null/undefined semantics", () => {
     await createWithRelations();
     await updateProduct({ strengths: null });
     expect((await readProduct()).strengths ?? []).toHaveLength(0);
+    expect(storedProductRecord().strengths).toEqual([]);
   });
 
   it("keeps strengths when updated with undefined", async () => {
@@ -174,5 +195,19 @@ describe("OtherProductShared relation null/undefined semantics", () => {
     expect(
       `${((after.strengths ?? [])[0] as any)[strengthRepo.pk]}`
     ).not.toBe(`${firstPk}`);
+  });
+
+  it("serializes a model whose relation is still null", async () => {
+    await createWithRelations();
+    const read = await readProduct();
+    (read as any).imageData = null;
+
+    for (const serializer of [
+      new DeterministicSerializer<OtherProductShared>(),
+      new SimpleDeterministicSerializer<OtherProductShared>(),
+    ]) {
+      expect(() => serializer.serialize(read)).not.toThrow();
+      expect(serializer.serialize(read)).toContain('"imageData":null');
+    }
   });
 });

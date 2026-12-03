@@ -2179,6 +2179,12 @@ export class FabricContractAdapter extends CouchDBAdapter<
           const mappedProp = Model.columnName(model, key as any);
           if (this.isReserved(mappedProp))
             throw new InternalError(`Property name ${mappedProp} is reserved`);
+          val = this.normalizeNullProperty(
+            model.constructor as Constructor<M>,
+            key as keyof M,
+            val
+          );
+          if (typeof val === "undefined") return accum;
           val = val instanceof Date ? new Date(val) : val;
           accum[mappedProp] = val;
           return accum;
@@ -2258,8 +2264,12 @@ export class FabricContractAdapter extends CouchDBAdapter<
       return keys
         .filter((k) => k !== (pk as string))
         .reduce((accum: M, key) => {
+          const value = r[Model.columnName(accum, key as any)];
+          // A cleared property is stored without the key (writes omit nulls);
+          // legacy records may still carry an explicit null. Both read back as
+          // `undefined`, like a property that was never set.
           (accum as Record<string, any>)[key] =
-            r[Model.columnName(accum, key as any)];
+            value === null ? undefined : value;
           return accum;
         }, m);
     }
