@@ -8,6 +8,8 @@
     "includePaths": [
       "package.json",
       "package-lock.json",
+      "deployment/package.json",
+      "deployment/package-lock.json",
       "tests/trivy-fixture/package.json",
       "tests/trivy-fixture/package-lock.json"
     ],

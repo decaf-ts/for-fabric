@@ -34,7 +34,7 @@ import {
   writeFileYaml,
 } from "@decaf-ts/fabric-weaver";
 import { execSync } from "child_process";
-import { runAndReport, TestReporter } from "@decaf-ts/utils/tests";
+import { runAndReport, TestReporter } from "@decaf-ts/for-testing";
 import { StandardOutputWriter } from "@decaf-ts/utils";
 import {
   copyAndOverrideYaml,
