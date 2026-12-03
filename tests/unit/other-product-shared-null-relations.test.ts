@@ -133,6 +133,29 @@ describe("OtherProductShared relation null/undefined semantics", () => {
     expect((await readProduct()).imageData).toBe(imagePk);
   });
 
+  it("keeps imageData when the client payload omits the key", async () => {
+    await createWithRelations();
+    const before = await readProduct();
+
+    // Mirrors the client path: the payload is serialized to JSON, so an
+    // `undefined` relation is absent from the document the contract receives.
+    const payload = JSON.parse(
+      JSON.stringify({
+        productCode,
+        inventedName: before.inventedName,
+        nameMedicinalProduct: before.nameMedicinalProduct,
+        imageData: undefined,
+      })
+    );
+    expect("imageData" in payload).toBe(false);
+
+    const ctx = await makeContext(adapter, OperationKeys.UPDATE, stub, identity);
+    await repo.update(new OtherProductShared(payload), ctx);
+    stub.commit();
+
+    expect((await readProduct()).imageData).toBeDefined();
+  });
+
   it("clears strengths when updated with null (same as [])", async () => {
     await createWithRelations();
     await updateProduct({ strengths: null });
