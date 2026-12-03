@@ -67,8 +67,10 @@ export class SimpleDeterministicSerializer<
       this: SimpleDeterministicSerializer<any>,
       obj: any
     ): any {
-      if (typeof obj !== "object") return obj;
-      if (Array.isArray(obj)) return obj.map(preSerialize);
+      // eslint-disable-next-line @typescript-eslint/no-this-alias
+      const self = this;
+      if (obj === null || typeof obj !== "object") return obj;
+      if (Array.isArray(obj)) return obj.map((o) => preSerialize.call(self, o));
       return this.preSerialize(obj);
     }
     Model.relations(model).forEach((r) => {
