@@ -9,6 +9,7 @@ import {
   populate,
   Cascade,
   Repository,
+  oneToOne,
   pk,
 } from "@decaf-ts/core";
 import { FabricContractContext } from "../../src/contracts/ContractContext";
@@ -27,7 +28,7 @@ class ChildModel extends Model {
 
 @model()
 class ParentModel extends Model {
-  @prop()
+  @oneToOne(ChildModel, { update: Cascade.NONE, delete: Cascade.NONE }, false)
   child?: string | ChildModel;
 
   @list(ChildModel)
