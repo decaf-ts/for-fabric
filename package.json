@@ -1,6 +1,6 @@
 {
   "name": "@decaf-ts/for-fabric",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "packageManager": "npm@12.2.2",
   "description": "Abstracts fabric logic",
   "type": "module",
