@@ -114,4 +114,38 @@ describe("ContractLogger", () => {
       expect.stringContaining(", correlationId: 12345-FGHIJ")
     );
   });
+
+  it("routes actions to the Fabric sink instead of console.log", () => {
+    const { ctx, backend } = buildContext();
+    const logger = new ContractLogger(
+      "ContractLoggerTest",
+      { level: LogLevel.info },
+      ctx
+    );
+    const consoleSpy = jest
+      .spyOn(console, "log")
+      .mockImplementation(() => undefined);
+
+    logger.action("contract-action", { k: "v" });
+
+    expect(backend.info).toHaveBeenCalledWith(
+      expect.stringContaining("contract-action")
+    );
+    expect(consoleSpy).not.toHaveBeenCalled();
+  });
+
+  it("emits actions even below the configured level threshold", () => {
+    const { ctx, backend } = buildContext();
+    const logger = new ContractLogger(
+      "ContractLoggerTest",
+      { level: LogLevel.error },
+      ctx
+    );
+
+    logger.action("below-threshold-action", { k: "v" });
+
+    expect(backend.info).toHaveBeenCalledWith(
+      expect.stringContaining("below-threshold-action")
+    );
+  });
 });

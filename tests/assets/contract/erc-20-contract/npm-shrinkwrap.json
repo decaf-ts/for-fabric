@@ -35,11 +35,11 @@
       "peerDependencies": {
         "@decaf-ts/core": "latest",
         "@decaf-ts/db-decorators": "latest",
-        "@decaf-ts/decoration": "latest",
+        "@decaf-ts/decoration": "^1.0.0",
         "@decaf-ts/decorator-validation": "latest",
         "@decaf-ts/for-couchdb": "latest",
         "@decaf-ts/injectable-decorators": "latest",
-        "@decaf-ts/logging": "latest",
+        "@decaf-ts/logging": "^1.0.0",
         "@decaf-ts/reflection": "latest",
         "@decaf-ts/transactional-decorators": "latest"
       }

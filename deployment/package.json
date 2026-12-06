@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "@decaf-ts/fabric-weaver": "^0.0.33",
-    "@decaf-ts/logging": "^0.30.3",
+    "@decaf-ts/logging": "^1.0.0",
     "@decaf-ts/utils": "^2.3.0",
     "dockerode": "^4.0.9",
     "dotenv": "^17.2.3",

@@ -36,4 +36,36 @@ describe("FabricLogger", () => {
 
     expect(forwarded).not.toHaveBeenCalled();
   });
+
+  it("routes actions to the inner logger action sink instead of console.log", () => {
+    const logger = new FabricLogger("FabricLoggerTest", {
+      level: LogLevel.info,
+    });
+    const action = jest
+      .spyOn((logger as any).logger, "action")
+      .mockImplementation(() => undefined);
+    const consoleSpy = jest
+      .spyOn(console, "log")
+      .mockImplementation(() => undefined);
+
+    logger.action("fabric-action", 123, { k: "v" });
+
+    expect(action).toHaveBeenCalledWith("fabric-action", 123, { k: "v" });
+    expect(consoleSpy).not.toHaveBeenCalled();
+  });
+
+  it("preserves structured meta on severity records", () => {
+    const logger = new FabricLogger("FabricLoggerTest", {
+      level: LogLevel.info,
+    });
+    const forwarded = jest
+      .spyOn((logger as any).logger, "info")
+      .mockImplementation(() => undefined);
+
+    logger.info("meta-msg", { k: "v" });
+
+    expect(forwarded).toHaveBeenCalledWith(
+      expect.stringContaining('"k":"v"')
+    );
+  });
 });
