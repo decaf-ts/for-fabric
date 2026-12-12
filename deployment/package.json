@@ -1,6 +1,7 @@
 {
   "name": "simple-deployment",
   "version": "1.0.0",
+  "license": "MPL-2.0",
   "description": "Standalone Hyperledger Fabric-only infrastructure deployment (fabric components, tools service and external CA logic)",
   "type": "module",
   "engines": {
