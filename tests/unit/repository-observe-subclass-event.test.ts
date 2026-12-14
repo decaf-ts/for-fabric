@@ -1,0 +1,122 @@
+import { it } from "@decaf-ts/for-testing";
+import "reflect-metadata";
+
+import { Context, pk } from "@decaf-ts/core";
+import { uses } from "@decaf-ts/decoration";
+import { OperationKeys } from "@decaf-ts/db-decorators";
+import {
+  model,
+  Model,
+  required,
+} from "@decaf-ts/decorator-validation";
+import type { ModelArg } from "@decaf-ts/decorator-validation";
+import { table } from "@decaf-ts/core";
+import type { Client } from "@grpc/grpc-js";
+import { FabricClientAdapter } from "../../src/client/FabricClientAdapter";
+import { FabricClientDispatch } from "../../src/client/FabricClientDispatch";
+import { FabricClientRepository } from "../../src/client/FabricClientRepository";
+import { FabricFlavour } from "../../src/shared/constants";
+
+const TABLE = "tst_observer_subclass_token";
+
+@uses(FabricFlavour)
+@table(TABLE)
+@model()
+class Token extends Model {
+  @pk()
+  id!: string;
+
+  @required()
+  name!: string;
+
+  constructor(arg?: ModelArg<Token>) {
+    super(arg);
+  }
+}
+
+@table(TABLE)
+@model()
+class TokenModel extends Token {}
+
+const createAdapter = () => {
+  return new FabricClientAdapter(
+    {
+      cryptoPath: "/tmp",
+      keyCertOrDirectoryPath: "/tmp/key",
+      certCertOrDirectoryPath: "/tmp/cert",
+      tlsCert: "tls",
+      peerEndpoint: "peer:7051",
+      peerHostAlias: "peer",
+      chaincodeName: "testcc",
+      mspId: "Org1MSP",
+      channel: "testChannel",
+      evaluateTimeout: 1000,
+      endorseTimeout: 1000,
+      submitTimeout: 1000,
+      commitTimeout: 1000,
+    } as any,
+    `observer-subclass-adapter-${Math.random().toString(36).slice(2)}`
+  );
+};
+
+const flushDispatch = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("Repository observer model subclass events", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("notifies a subclass repository observing the same table", async () => {
+    const adapter = createAdapter();
+    const dispatch = new FabricClientDispatch({
+      close: jest.fn(),
+    } as unknown as Client);
+    jest.spyOn(adapter, "Dispatch").mockReturnValue(dispatch);
+
+    // Avoid the Fabric network: the dispatch proxy only needs create() to
+    // return, and the observers are notified by the real dispatch path.
+    const createSpy = jest
+      .spyOn(adapter, "create")
+      .mockResolvedValue({ id: "token-1" } as any);
+
+    const baseRepo = new FabricClientRepository(adapter, Token, true);
+    const subclassRepo = new FabricClientRepository(adapter, TokenModel, true);
+    const baseObserver = {
+      refresh: jest.fn().mockResolvedValue(undefined),
+    };
+    const subclassObserver = {
+      refresh: jest.fn().mockResolvedValue(undefined),
+    };
+
+    baseRepo.observe(baseObserver);
+    await (dispatch as any).start();
+    subclassRepo.observe(subclassObserver);
+    await (dispatch as any).start();
+
+    await (adapter.create as any)(
+      Token,
+      "token-1",
+      { id: "token-1", name: "Token" },
+      new Context().accumulate({
+        noEmit: false,
+        noEmitSingle: false,
+        noEmitBulk: false,
+      })
+    );
+    await flushDispatch();
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(baseObserver.refresh).toHaveBeenCalledWith(
+      Token,
+      OperationKeys.CREATE,
+      "token-1",
+      expect.anything()
+    );
+    expect(subclassObserver.refresh).toHaveBeenCalledWith(
+      Token,
+      OperationKeys.CREATE,
+      "token-1",
+      expect.anything()
+    );
+  });
+});
