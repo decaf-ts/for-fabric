@@ -119,4 +119,48 @@ describe("Repository observer model subclass events", () => {
       expect.anything()
     );
   });
+
+  it("notifies the observer when a remote event identifies the model by name", async () => {
+    const adapter = createAdapter();
+    const dispatch = new FabricClientDispatch({
+      close: jest.fn(),
+    } as unknown as Client);
+    jest.spyOn(adapter, "Dispatch").mockReturnValue(dispatch);
+
+    const uiRepo = new FabricClientRepository(adapter, TokenModel, true);
+    const uiObserver = {
+      refresh: jest.fn().mockResolvedValue(undefined),
+    };
+    uiRepo.observe(uiObserver);
+
+    const ctx = await adapter.context(OperationKeys.CREATE, {}, Token);
+    await adapter.updateObservers(
+      Token.name,
+      OperationKeys.CREATE,
+      "token-1",
+      ctx
+    );
+    await flushDispatch();
+
+    expect(uiObserver.refresh).toHaveBeenCalledWith(
+      Token.name,
+      OperationKeys.CREATE,
+      "token-1",
+      expect.anything()
+    );
+    uiRepo.unObserve(uiObserver);
+  });
+
+  it("matches event filters by table name and by model name", async () => {
+    const adapter = createAdapter();
+    const uiRepo = new FabricClientRepository(adapter, TokenModel, true);
+    const ctx = await adapter.context(OperationKeys.CREATE, {}, Token);
+    const filter = uiRepo.filters.onlyOnCreate;
+
+    expect(filter(TABLE, OperationKeys.CREATE, 1, ctx)).toBe(true);
+    expect(filter(Token.name, OperationKeys.CREATE, 1, ctx)).toBe(true);
+    expect(filter(Token, OperationKeys.CREATE, 1, ctx)).toBe(true);
+    expect(filter("unrelated", OperationKeys.CREATE, 1, ctx)).toBe(false);
+    expect(filter(Token.name, OperationKeys.UPDATE, 1, ctx)).toBe(false);
+  });
 });
