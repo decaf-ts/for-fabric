@@ -2544,7 +2544,8 @@ export class FabricContractAdapter extends CouchDBAdapter<
       // positions the handler expects: (table, event, id, owner?, payload?, ctx)
       let mspId: string | undefined;
       try {
-        mspId = ctx.stub.getCreator() ? ctx.stub.getCreator().mspid : undefined;
+        const creator = await ctx.stub.getCreator();
+        mspId = creator ? creator.mspid : undefined;
       } catch (e: unknown) {
         log.warn(`Could not resolve the submitting MSP for ${event} on ${table}: ${e}`);
         return;

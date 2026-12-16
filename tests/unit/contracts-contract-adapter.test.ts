@@ -274,6 +274,7 @@ describe("contracts/ContractAdapter helpers", () => {
           getChannelId: () => "channel",
           setEvent: jest.fn(),
           getMspID: () => "Org1MSP",
+          getCreator: () => ({ mspid: "Org1MSP", idBytes: Buffer.from("id") }),
         },
         identity: {
           getID: () => "user",
@@ -286,6 +287,7 @@ describe("contracts/ContractAdapter helpers", () => {
           clear: jest.fn().mockReturnThis(),
           info: jest.fn(),
           error: jest.fn(),
+          warn: jest.fn(),
           verbose: jest.fn(),
           debug: jest.fn(),
         },
@@ -313,7 +315,7 @@ describe("contracts/ContractAdapter helpers", () => {
         "table",
         OperationKeys.CREATE,
         "id-1",
-        "Org1MSP", // mspId extracted from stub.getMspID()
+        "Org1MSP", // mspId extracted from stub.getCreator()
         undefined, // no result payload (no extra args before ctx)
         ctx
       );
