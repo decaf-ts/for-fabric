@@ -2532,7 +2532,7 @@ export class FabricContractAdapter extends CouchDBAdapter<
       throw new InternalError(
         "ObserverHandler not initialized. Did you register any observables?"
       );
-    const { ctx, ctxArgs } = this.logCtx(args, this.updateObservers);
+    const { log, ctx, ctxArgs } = this.logCtx(args, this.updateObservers);
     if (ctx.isFullySegregated) return;
     if (ctx.getOrUndefined("noEmit")) return;
     if (!ctx.stub) return;
@@ -2542,7 +2542,13 @@ export class FabricContractAdapter extends CouchDBAdapter<
     if ((isBulk && emitBulk) || (!isBulk && emitSingle)) {
       // Pass the MSP owner from stub and the result payload (if any) in the
       // positions the handler expects: (table, event, id, owner?, payload?, ctx)
-      const mspId = ctx.stub.getMspID ? ctx.stub.getMspID() : undefined;
+      let mspId: string | undefined;
+      try {
+        mspId = ctx.stub.getCreator() ? ctx.stub.getCreator().mspid : undefined;
+      } catch (e: unknown) {
+        log.warn(`Could not resolve the submitting MSP for ${event} on ${table}: ${e}`);
+        return;
+      }
       const nonCtxArgs = ctxArgs.slice(0, -1); // everything before ctx
       const payload = nonCtxArgs.length > 0 ? nonCtxArgs[0] : undefined;
       await this.observerHandler.updateObservers(
