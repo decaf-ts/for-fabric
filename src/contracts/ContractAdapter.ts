@@ -2544,12 +2544,13 @@ export class FabricContractAdapter extends CouchDBAdapter<
       // positions the handler expects: (table, event, id, owner?, payload?, ctx)
       let mspId: string | undefined;
       try {
-        const creator = await ctx.stub.getCreator();
+        const creator = ctx.stub.getCreator();
         mspId = creator ? creator.mspid : undefined;
       } catch (e: unknown) {
         log.warn(`Could not resolve the submitting MSP for ${event} on ${table}: ${e}`);
         return;
       }
+
       const nonCtxArgs = ctxArgs.slice(0, -1); // everything before ctx
       const payload = nonCtxArgs.length > 0 ? nonCtxArgs[0] : undefined;
       await this.observerHandler.updateObservers(
