@@ -1,45 +1,38 @@
 ### Description
 
-This module focuses on the chaincode (contracts) side of @decaf-ts/for-fabric. It adapts DECAF’s Repository/Model/Adapter abstractions to Hyperledger Fabric’s world state and execution context so you can implement smart contracts with familiar patterns and minimal boilerplate.
+`@decaf-ts/for-fabric` integrates Hyperledger Fabric with the Decaf.ts persistence stack. It is split into three layers:
 
-Key ideas:
-- Keep your domain models as annotated classes (using @decaf-ts/decorator-validation).
-- Use a Repository to persist/read/query models through a Fabric-aware Adapter.
-- Compose reusable CRUD contracts and utilities instead of hand-writing stub calls.
-- Use `@mirror()` to route mirrored reads and writes, with an optional `allow(context)` gate in the 4th argument to bypass all mirror logic when it returns `false`.
-- Emit first-class Fabric events from repository operations.
-- Leverage context-aware logging and typed flags during execution.
+1. **Client** (`@decaf-ts/for-fabric/client`, also re-exported from the package root):
+   - `FabricClientAdapter` (gateway-based `Adapter<PeerConfig, Client, MangoQuery, FabricClientContext>`) with CRUD/bulk submission, prepared query flow, identity loading, event dispatch, and error translation.
+   - `FabricClientRepository<M>` extends core `Repository`; it disables raw statements and forces prepared query generation (use `findBy`, `findOneBy`, `listBy`, `paginateBy`, `page`, and `statement`).
+   - `FabricClientDispatch` handles synthetic events (default) or real chaincode event subscriptions; `FabricClientContext` carries Fabric client flags.
+   - Internal `FabricClientStatement` / `FabricClientPaginator` implement client-side query/pagination (used by the adapter/repository; not re-exported from the client entrypoint).
+   - Identity/CA services: `FabricIdentityService`, `FabricEnrollmentService`, `RegistrationRequestBuilder`, plus file helpers in `fabric-fs` (`readFile`, `getIdentity`, `getSigner`, `getCAUser`, `getFirstDirFileName`, ...).
+   - Index/collection generators: `generateModelIndexes`, `generateModelDesignDocs`, `collectionFor`, `privateCollectionFor`, `sharedCollectionFor`, `writeIndexes`, `writeDesignDocs`, `writeCollections`.
 
-Contracts building blocks identified in src/contracts:
+2. **Shared** (`@decaf-ts/for-fabric/shared`, also re-exported from the root):
+   - `FabricFlavour` (`"hlf-fabric"`), `FabricModelKeys`, `PeerConfig`, `CAConfig`, `FabricFlags`, `FabricClientFlags`, `SegregatedModel`.
+   - Model base classes: `FabricBaseModel` (createdAt/updatedAt/version), `FabricIdentifiedBaseModel` (adds createdBy/updatedBy), `Identity`, `IdentityCredentials`.
+   - Model decorators: class-level `@contract`, `@chaincode`, `@channel`, `@submission`, `@uses(FabricFlavour)`; property-level `@ownedBy`, `@transactionId`, `@mirror`, `@privateData`, `@sharedData`; collection resolvers `ModelCollection`, `NamespaceCollection`, `ImplicitPrivateCollection`; helper `applySegregationFlags`.
+   - Serializers: `ClientSerializer`, `DeterministicSerializer`, `SimpleDeterministicSerializer`, `sortKeysOnlyRecursive`.
+   - Shared events: `generateFabricEventName(table, event, owner?)`, `parseEventName(name)`.
+   - Shared errors (e.g. `MvccReadConflictError`, `EndorsementError`, `MissingContextError`, `UnauthorizedPrivateDataAccess`), `FabricIdentifiedBaseModel`, math/ERC20 helpers.
 
-1) Core context and types
-- FabricContractContext: Extends the generic Context to expose Fabric-specific properties (stub, clientIdentity, logger) and timestamp resolution from the ledger.
-- FabricContractFlags: Interface extending RepositoryFlags with stub, clientIdentity and logger for contract calls.
+3. **Contracts** (`@decaf-ts/for-fabric/contracts`, plus side-effect bootstrap at `@decaf-ts/for-fabric/contracts/bootstrap`):
+   - `FabricContractAdapter` extends `CouchDBAdapter`; it uses `ChaincodeStub` world state, composite keys, Mango rich queries, private/shared collections, and deterministic serialization. Its client hook throws `UnsupportedError` because chaincode has no network client.
+   - `FabricContractRepository<M>` extends core `Repository`; supports create/read/update/delete, bulk operations, `listBy`, `find`, `paginateBy`, `page`, `statement`, and event emission.
+   - `FabricCrudContract<M>` (abstract) exposes chaincode CRUD/query endpoints (`create`, `read`, `update`, `delete`, bulk variants, `listBy`, `findOneBy`, `statement`, `page`, `query`, `raw`, `healthcheck`, aggregate helpers). `SerializedCrudContract<M>` exposes the same surface with JSON-string payloads.
+   - `FabricContractContext` (stub, identity, timestamp, segregation metadata), `ContractLogger` (context-bound MiniLogger), `FabricContractRepositoryObservableHandler` (emits `stub.setEvent` events using generated event names), `FabricStatement<M,R>` (CouchDB statement bridge), `FabricContractPaginator`.
+   - Sequences: `adapter.Sequence(options)` creates the internal `FabricContractSequence` (world-state backed); `FabricContractSequence` and `CustomizableSequence` are internal implementation classes and are not re-exported from the contracts entrypoint.
+   - `MigrationContract` is exported. An ERC20 sample exists under `src/contracts/erc20/` (`FabricERC20Contract`, `ERC20Token`, `ERC20Wallet`, `Allowance`), but the contracts entrypoint currently exports only its `contracts` array and `FabricStatement`; the sample classes are not re-exported from `@decaf-ts/for-fabric/contracts`.
+   - Contract auth helpers: `hlfAllowIf`, `mspHandler`, `namespaceHandler`, `onlyMsp`, `onlyNamespaceRole`.
 
-2) Logging
-- ContractLogger: MiniLogger-compatible logger bound to the Fabric contract Context. It honors log levels and forwards to the underlying Fabric logger.
-
-3) Adapter and repository
-- FabricContractAdapter: Chaincode-side Adapter that implements CRUD, bulk operations, raw Mango queries, result iteration, model preparation/reversion, composite-key prefixes, and sequence creation. Bridges DECAF abstractions to Fabric (ChaincodeStub, ClientIdentity) and CouchDB-style queries.
-- FabricContractRepository<M>: Repository for models inside chaincode. Supports create, update, createAll, updateAll, read/readAll, raw queries (Mango), select projections, prefix-based bulk ops, and event emission through an ObserverHandler.
-- FabricContractRepositoryObservableHandler: ObserverHandler that emits Fabric events via stub.setEvent using names generated by generateFabricEventName.
-
-4) Sequences
-- FabricContractDBSequence: Fabric-backed implementation of Sequence with current, next and range. Stores values in the world state via FabricContractRepository and supports Number or BigInt sequences with configurable startWith and incrementBy.
-
-5) CRUD contracts
-- FabricCrudContract<M>: Base smart contract exposing CRUD endpoints (create, read, update, delete, createAll, readAll, updateAll, deleteAll, raw, init, healthcheck) for a model type. Uses DeterministicSerializer and the FabricContractAdapter/Repository behind the scenes and provides logFor(ctx).
-- SerializedCrudContract<M>: Same endpoints as FabricCrudContract but takes/returns JSON strings (de)serialized to the model class. This simplifies client interactions and is used in tests.
-
-6) ERC20 sample
-- ERC20Token, ERC20Wallet, Allowance: Sample domain models for an ERC20-like token, wallets and allowances.
-- FabricStatement<M,R>: A CouchDBStatement bridge that runs Mango queries through FabricContractAdapter, handling primary key projection when needed.
-- FabricERC20Contract: A full ERC20 smart contract showcasing repository-based persistence and arithmetic helpers. Implements Initialize, CheckInitialized, TokenName, Symbol, Decimals, TotalSupply, BalanceOf, Transfer, TransferFrom, Approve, Allowance, Mint, Burn, BurnFrom, ClientAccountBalance, ClientAccountID and an internal _transfer helper.
+4. **Bootstrap** (`@decaf-ts/for-fabric/contracts/bootstrap`):
+   - Side-effect imports for core, decorator-validation, db-decorators, injectable-decorators, transactional-decorators, ui-decorators, for-couchdb, Fabric overrides, shared layer, and contract overrides. Importing `@decaf-ts/for-fabric/contracts` also runs this bootstrap before exporting contract APIs.
 
 Design notes:
-- Deterministic serialization is used to ensure stable bytes for world-state writes.
-- onCreate/onCreateUpdate hooks from db-decorators are leveraged by the adapter to set primary keys and creator/owner metadata.
-- Mango queries (CouchDB) are used for rich queries via getQueryResultWithPagination.
-- Event emission is opt-in per operation type through FabricContractRepositoryObservableHandler’s supportedEvents list.
-
-With these components you can build robust chaincode while keeping code concise, testable, and aligned with DECAF’s architecture.
+- Deterministic serialization keeps world-state bytes stable across peers.
+- `onCreate`/`onCreateUpdate` handlers set primary keys and creator/owner metadata.
+- Mango queries are used for rich queries; index generation is provided by `generateModelIndexes` / collection helpers and `FabricContractAdapter`'s `index` support.
+- Event emission is opt-in per operation type through `FabricContractRepositoryObservableHandler`'s `supportedEvents` list.
+- Mirroring (`@mirror`) routes reads/writes to org-specific collections; `@privateData`/`@sharedData` segregate fields into transient/private/shared payloads handled by the adapter and repository.

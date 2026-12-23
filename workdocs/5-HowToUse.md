@@ -1,219 +1,310 @@
 ### How to Use
 
+The Fabric integration is split by runtime side. Remember the import map:
+
+- client app: `@decaf-ts/for-fabric/client` (or root `@decaf-ts/for-fabric`)
+- chaincode: `@decaf-ts/for-fabric/contracts` and `@decaf-ts/for-fabric/contracts/bootstrap`
+- shared models/decorators: `@decaf-ts/for-fabric/shared`
+
 ## Installation
 
 ```bash
 npm install @decaf-ts/for-fabric
 ```
 
-## Client-Side Usage
+Peer/runtime packages (`@hyperledger/fabric-gateway`, `fabric-contract-api`, `fabric-network`, `fabric-ca-client`, `fabric-common`, `fabric-shim`, `@grpc/grpc-js`) are peer dependencies installed by the application or chaincode package.
 
-### Connecting to a Fabric Network
+## Client-side usage
 
-```typescript
-import { FabricAdapter, PeerConfig } from '@decaf-ts/for-fabric';
+### Connecting to a Fabric network
 
-// Configure connection to a Fabric peer
+`PeerConfig` requires connection paths, Fabric identity material, channel/chaincode names, MSP ID, and timing options. The constructor merges defaults from `DefaultFabricClientFlags`, but supply the timing fields explicitly for type-safe configuration.
+
+```ts
+import { FabricClientAdapter, type PeerConfig } from "@decaf-ts/for-fabric/client";
+
 const config: PeerConfig = {
-  mspId: 'Org1MSP',
-  peerEndpoint: 'localhost:7051',
-  channelName: 'mychannel',
-  chaincodeName: 'mycc',
-  contractName: 'mycontract',
-  tlsCertPath: '/path/to/tls/cert',
-  certDirectoryPath: '/path/to/cert/dir',
-  keyDirectoryPath: '/path/to/key/dir',
-  cryptoPath: '/path/to/crypto',
-  peerHostAlias: 'peer0.org1.example.com',
-  caEndpoint: 'localhost:7054',
-  caTlsCertificate: '/path/to/ca/tls/cert',
-  caCert: '/path/to/ca/cert',
-  caKey: '/path/to/ca/key',
-  ca: 'ca.org1.example.com'
+  cryptoPath: "./crypto-config",
+  keyCertOrDirectoryPath: "./identity/msp/keystore",
+  certCertOrDirectoryPath: "./identity/msp/signcerts",
+  tlsCert: "./tls/ca.crt",
+  peerEndpoint: "localhost:7051",
+  peerHostAlias: "peer0.org1.example.com",
+  chaincodeName: "assets",
+  contractName: "AssetContract",
+  channel: "mychannel",
+  mspId: "Org1MSP",
+  evaluateTimeout: 5,
+  endorseTimeout: 15,
+  submitTimeout: 5,
+  commitTimeout: 60,
 };
 
-// Create an adapter instance
-const adapter = new FabricAdapter(config, 'org1-adapter');
+const adapter = new FabricClientAdapter(config, "org1-adapter");
+```
 
-// Use the adapter to interact with the Fabric network
-async function createAsset() {
-  const asset = { id: 'asset1', value: 'Asset 1 Value' };
-  return await adapter.create('assets', 'asset1', asset, {}, mySerializer);
+`FabricClientAdapter.getClient(config)` returns a gateway gRPC `Client` synchronously. Static helpers `getNetwork`, `getGateway`, and `getContract` support lower-level work.
+
+### Defining a client-side model
+
+Use `FabricFlavour` (`"hlf-fabric"`) and model decorators from Decaf. Class-level `@contract`/`@chaincode`/`@channel` decorators override the config values per model.
+
+```ts
+import { model, ModelArg, required } from "@decaf-ts/decorator-validation";
+import { pk } from "@decaf-ts/core";
+import { uses } from "@decaf-ts/decoration";
+import {
+  FabricBaseModel,
+  FabricFlavour,
+  chaincode,
+  channel,
+  contract,
+  ownedBy,
+  transactionId,
+} from "@decaf-ts/for-fabric/shared";
+
+@uses(FabricFlavour)
+@contract("AssetContract")
+@chaincode("assets")
+@channel("mychannel")
+@model()
+class Asset extends FabricBaseModel {
+  @pk({ type: "String", generated: false })
+  id!: string;
+
+  @required()
+  name!: string;
+
+  @ownedBy()
+  owner!: string;
+
+  @transactionId()
+  txId!: string;
+
+  constructor(arg?: ModelArg<Asset>) {
+    super(arg);
+  }
 }
+```
 
-async function readAsset(id: string) {
-  return await adapter.read('assets', id, mySerializer);
-}
+### Repositories and prepared queries
 
-async function updateAsset(id: string, newValue: string) {
-  const asset = await readAsset(id);
-  asset.value = newValue;
-  return await adapter.update('assets', id, asset, {}, mySerializer);
-}
+```ts
+import { Repository } from "@decaf-ts/core";
+import { FabricClientAdapter, FabricClientRepository } from "@decaf-ts/for-fabric/client";
 
-async function deleteAsset(id: string) {
-  return await adapter.delete('assets', id, mySerializer);
-}
+const repo = Repository.forModel(Asset) as FabricClientRepository<Asset>;
+const adapter = new FabricClientAdapter(config, "org1-adapter");
 
-async function queryAssets(owner: string) {
-  const query = {
-    selector: {
-      owner: owner
+const created = await repo.create(new Asset({ id: "asset1", name: "Asset 1" }));
+const read = await repo.read("asset1");
+read.name = "Updated";
+const updated = await repo.update(read);
+
+const byOwner = await repo.findBy("owner", "Org1MSP");
+const page = await repo.page("name", "asc", { offset: 1, limit: 10 });
+```
+
+`FabricClientRepository` disables raw statements (`allowRawStatements: false`) and forces prepared query generation. Use `findBy`, `findOneBy`, `listBy`, `paginateBy`, `page`, and `statement` instead of raw calls. The adapter resolves channel/chaincode/contract per model via `channelFor`, `chaincodeFor`, and `contractFor`.
+
+### Identity loading
+
+```ts
+import { getIdentity, getSigner, getCAUser, readFile } from "@decaf-ts/for-fabric/client";
+
+const tlsCert = await readFile("./tls/ca.crt");
+const identity = await getIdentity("Org1MSP", "./identity/msp/signcerts");
+const signer = await getSigner("./identity/msp/keystore");
+const user = await getCAUser("user1", privateKeyPem, certificatePem, "Org1MSP");
+```
+
+For CA/programmatic enrollment use `FabricEnrollmentService`, `FabricIdentityService`, and `RegistrationRequestBuilder` from the same entrypoint.
+
+### Events
+
+`FabricClientDispatch` observes a `FabricClientAdapter` and refreshes repository observers. By default (`syntheticEvents: true`) CRUD operations are proxied locally so observers fire without a live gateway connection; set `syntheticEvents: false` to subscribe to real chaincode events from the gateway.
+
+```ts
+import { Observer } from "@decaf-ts/core";
+import { OperationKeys } from "@decaf-ts/db-decorators";
+import { generateFabricEventName, parseEventName } from "@decaf-ts/for-fabric/shared";
+
+const observer: Observer = {
+  async refresh(table, operation, ids, payload) {
+    if (operation === OperationKeys.CREATE) {
+      console.log("created", table, ids, payload);
     }
-  };
-  return await adapter.raw(query, true);
+  },
+};
+repo.observe(observer); // adapter wires FabricClientDispatch
+
+const eventName = generateFabricEventName("assets", OperationKeys.CREATE, "Org1MSP");
+// "assets_create_Org1MSP"
+const parsed = parseEventName(eventName);
+// { table: "assets", event: "create", owner: "Org1MSP" }
+```
+
+## Chaincode development
+
+### Import the contracts entrypoint first
+
+Import `@decaf-ts/for-fabric/contracts/bootstrap` (or `@decaf-ts/for-fabric/contracts`, which runs it) before defining contract classes so Fabric overrides and the shared layer are registered.
+
+```ts
+import "@decaf-ts/for-fabric/contracts/bootstrap";
+```
+
+### Defining a chaincode model
+
+```ts
+import { model, ModelArg, required } from "@decaf-ts/decorator-validation";
+import { pk, table } from "@decaf-ts/core";
+import { uses } from "@decaf-ts/decoration";
+import { FabricBaseModel, FabricFlavour, ownedBy } from "@decaf-ts/for-fabric/shared";
+
+@uses(FabricFlavour)
+@table("assets")
+@model()
+class Asset extends FabricBaseModel {
+  @pk({ type: "String", generated: false })
+  id!: string;
+
+  @required()
+  value!: string;
+
+  @ownedBy()
+  owner!: string;
+
+  constructor(arg?: ModelArg<Asset>) {
+    super(arg);
+  }
 }
 ```
 
-### Listening for Chaincode Events
+### CRUD contracts
 
-```typescript
-import { FabricAdapter, FabricDispatch } from '@decaf-ts/for-fabric';
+`FabricCrudContract<M>` is abstract and takes `(name, Model)`; it exposes object-based CRUD/query methods. `SerializedCrudContract<M>` takes and returns JSON strings.
 
-async function setupEventListener(config: PeerConfig) {
-  // Create a client
-  const client = await FabricAdapter.getClient(config);
+```ts
+import { Context, Info, Transaction } from "fabric-contract-api";
+import { FabricCrudContract } from "@decaf-ts/for-fabric/contracts";
 
-  // Create a dispatch instance
-  const dispatch = new FabricDispatch(client);
-
-  // Configure the dispatch with peer configuration
-  dispatch.configure(config);
-
-  // Register an observer for a specific table and event
-  dispatch.observe('assets', 'create', (id) => {
-    console.log(`Asset created: ${id}`);
-    // Fetch the new asset or update UI
-  });
-
-  // Start listening for events
-  await dispatch.start();
-
-  // When done, close the connection
-  // await dispatch.close();
-}
-```
-
-### Working with Identities and Certificates
-
-```typescript
-import { 
-  getIdentity, 
-  getSigner, 
-  readFile, 
-  getCAUser 
-} from '@decaf-ts/for-fabric';
-
-async function setupIdentity() {
-  // Read a certificate file
-  const tlsCert = await readFile('/path/to/tls/cert');
-
-  // Get an identity from a certificate directory
-  const identity = await getIdentity('Org1MSP', '/path/to/cert/dir');
-
-  // Get a signer from a key directory
-  const signer = await getSigner('/path/to/key/dir');
-
-  // Create a CA user
-  const user = await getCAUser(
-    'user1', 
-    privateKeyPem, 
-    certificatePem, 
-    'Org1MSP'
-  );
-
-  return { identity, signer, user };
-}
-```
-
-## Chaincode Development
-
-### Creating a Model
-
-```typescript
-import { Model, id, property, table } from '@decaf-ts/decorator-validation';
-
-@table('assets')
-export class Asset extends Model {
-  @id()
-  id: string;
-
-  @property()
-  value: string;
-
-  @property()
-  owner: string;
-
-  @property()
-  createdAt: number;
-}
-```
-
-### Creating a CRUD Contract
-
-```typescript
-import { FabricCrudContract } from '@decaf-ts/for-fabric';
-import { Context, Contract, Info, Transaction } from 'fabric-contract-api';
-import { Asset } from './asset';
-
-@Info({ title: 'AssetContract', description: 'Smart contract for trading assets' })
+@Info({ title: "AssetContract", description: "Smart contract for assets" })
 export class AssetContract extends FabricCrudContract<Asset> {
   constructor() {
-    super('AssetContract', Asset);
+    super("AssetContract", Asset);
   }
 
-  // The base class already provides standard CRUD operations:
-  // create, read, update, delete, createAll, readAll, updateAll, deleteAll
-
-  // Add custom methods as needed
   @Transaction()
-  async getAssetHistory(ctx: Context, id: string): Promise<any[]> {
-    const stub = ctx.stub;
-    const iterator = await stub.getHistoryForKey(id);
-
-    const results = [];
-    let result = await iterator.next();
-
-    while (!result.done) {
-      const value = result.value;
-      results.push({
-        txId: value.txId,
-        timestamp: value.timestamp,
-        value: JSON.parse(value.value.toString('utf8'))
-      });
-
-      result = await iterator.next();
-    }
-
-    await iterator.close();
-    return results;
+  async createAsset(ctx: Context, asset: Asset): Promise<Asset> {
+    return (await this.create(ctx as any, asset)) as Asset;
   }
 
   @Transaction()
   async transferAsset(ctx: Context, id: string, newOwner: string): Promise<Asset> {
-    const asset = await this.read(ctx, id);
+    const asset = (await this.read(ctx as any, id)) as Asset;
     asset.owner = newOwner;
-    return await this.update(ctx, asset);
+    return (await this.update(ctx as any, asset)) as Asset;
+  }
+
+  @Transaction(false)
+  async listAssets(ctx: Context, order: string = "asc"): Promise<Asset[]> {
+    return (await this.listBy(ctx as any, "owner", order)) as Asset[];
+  }
+
+  @Transaction(false)
+  async assetsByOwner(ctx: Context, owner: string): Promise<Asset[]> {
+    return (await this.statement(ctx as any, "findBy", "owner", owner)) as Asset[];
   }
 }
 ```
 
-### Mirroring Private Data
+`SerializedCrudContract` overrides the same endpoints using JSON strings (`create(ctx, payload: string)`, `read(ctx, key: string)`, etc.). Payloads are created with `model.serialize()` and parsed with `Model.deserialize(json)` or `new Model(JSON.parse(json))`.
 
-```typescript
-import { mirror } from '@decaf-ts/for-fabric';
-import { model, ModelArg, required } from '@decaf-ts/decorator-validation';
-import { BaseModel, pk } from '@decaf-ts/core';
+### Direct contract adapter and repository
+
+```ts
+import { FabricContractAdapter, FabricContractRepository } from "@decaf-ts/for-fabric/contracts";
+import { FabricContractContext } from "@decaf-ts/for-fabric/contracts";
+
+const adapter = new FabricContractAdapter(undefined as any, "assets");
+const repo = new FabricContractRepository<Asset>(adapter, Asset);
+
+// Contexts inside chaincode need a stub + identity + logger; a contract method receives
+// fabric-contract-api Context, and FabricCrudContract converts it for you. When using the
+// adapter/repository directly, build a FabricContractContext:
+const ctx = new FabricContractContext();
+ctx.accumulate({
+  stub: chaincodeStub,
+  identity: clientIdentity,
+  logger: contractLogger,
+} as any);
+
+await repo.create(new Asset({ id: "asset1", value: "v1" }), ctx);
+const loaded = await repo.read("asset1", ctx);
+const query = await adapter.raw({ selector: { owner: "Org1MSP" } }, true, ctx);
+```
+
+`FabricContractRepository` exposes prepared/query pipeline methods (`find`, `listBy`, `paginateBy`, `page`, `statement`); use `adapter.raw(...)` for raw Mango queries or `FabricCrudContract.raw(ctx, query, docsOnly)` inside a CRUD contract.
+
+### Sequences
+
+`FabricContractSequence` is internal to the contracts layer; consumers create sequences through the adapter:
+
+```ts
+import { FabricContractAdapter } from "@decaf-ts/for-fabric/contracts";
+
+const adapter = new FabricContractAdapter(undefined as any, "orders");
+const orderSeq = await adapter.Sequence({
+  name: "orderSeq",
+  type: Number,
+  startWith: 1,
+  incrementBy: 1,
+});
+
+const next = await orderSeq.next(ctx);
+const batch = await orderSeq.range(5, ctx);
+```
+
+Sequence values are stored in world state through `SequenceModel` (with private/shared collection support when configured by the context).
+
+### Statements and pagination
+
+```ts
+import { FabricStatement } from "@decaf-ts/for-fabric/contracts";
+import { FabricContractPaginator } from "@decaf-ts/for-fabric/contracts";
+
+const stmt = new FabricStatement<Asset, Asset[]>(adapter);
+const assets = await stmt.raw<Asset[]>({ selector: { owner: "Org1MSP" } }, ctx);
+
+const paginator = new FabricContractPaginator(
+  adapter,
+  { selector: { owner: "Org1MSP" } },
+  10,
+  Asset
+);
+const page = await paginator.page(1, undefined, ctx);
+```
+
+### Mirroring and private/shared data
+
+```ts
+import { model, ModelArg, required } from "@decaf-ts/decorator-validation";
+import { BaseModel, pk } from "@decaf-ts/core";
+import { mirror, privateData, sharedData } from "@decaf-ts/for-fabric/shared";
 
 @model()
 class Account extends BaseModel {
-  @pk()
+  @pk({ type: "String", generated: false })
   id!: string;
 
   @required()
   owner!: string;
 
-  @required()
+  @privateData("org-private-collection")
+  secret?: string;
+
+  @sharedData("shared-collection")
   balance!: number;
 
   constructor(arg?: ModelArg<Account>) {
@@ -221,359 +312,57 @@ class Account extends BaseModel {
   }
 }
 
-class AccountContract {
-  @mirror(
-    'accounts_mirror',
-    'Org1MSP',
-    undefined,
-    (ctx) => ctx.get('isMirroringEnabled') === true
-  )
-  private mirroredAnchor?: string;
-}
+// Optional allow(context) as the 4th argument; pass undefined for the condition when
+// you only want the allow gate.
+@mirror("accounts_mirror", "Org1MSP", undefined, (ctx) => ctx.get("isMirroringEnabled") === true)
+class MirroredAccount extends Account {}
 ```
 
-If you are using `allow(context)`, keep it in the 4th argument. When there is no MSP condition, pass `undefined` in the 3rd argument explicitly.
-
-When `allow(context)` returns `false`, the mirror decorator does nothing for that invocation:
-
-- no mirrored collection reads
-- no mirrored collection writes
-- no mirror flags or params are added to the execution context
-
-Use this when the mirrored path should be conditionally disabled without changing the rest of the contract flow.
-
-### Using the Contract Adapter Directly
-
-```typescript
-import { FabricContractAdapter } from '@decaf-ts/for-fabric';
-import { Context, Contract, Transaction } from 'fabric-contract-api';
-
-export class CustomContract extends Contract {
-  private adapter: FabricContractAdapter;
-
-  constructor() {
-    super('CustomContract');
-    this.adapter = new FabricContractAdapter();
-  }
-
-  @Transaction()
-  async createRecord(ctx: Context, id: string, data: string): Promise<any> {
-    const record = { id, data, timestamp: Date.now() };
-    return await this.adapter.create(
-      'records',
-      id,
-      record,
-      {},
-      { stub: ctx.stub, logger: ctx.logging }
-    );
-  }
-
-  @Transaction(false)
-  async queryRecords(ctx: Context, owner: string): Promise<any[]> {
-    const query = {
-      selector: {
-        owner: owner
-      }
-    };
-
-    return await this.adapter.raw(
-      query,
-      true,
-      { stub: ctx.stub, logger: ctx.logging }
-    );
-  }
-}
-```
-
-### Emitting and Handling Events
-
-```typescript
-import { 
-  FabricContractRepositoryObservableHandler,
-  generateFabricEventName,
-  parseEventName
-} from '@decaf-ts/for-fabric';
-import { Context } from 'fabric-contract-api';
-import { OperationKeys } from '@decaf-ts/db-decorators';
-
-// In chaincode: Emit an event
-async function emitEvent(ctx: Context, tableName: string, id: string) {
-  const handler = new FabricContractRepositoryObservableHandler();
-  const logger = ctx.logging.getLogger('EventHandler');
-
-  await handler.updateObservers(
-    logger,
-    tableName,
-    OperationKeys.CREATE,
-    id,
-    { stub: ctx.stub }
-  );
-}
-
-// In client: Parse an event name
-function handleEvent(eventName: string, payload: Buffer) {
-  const { table, event, owner } = parseEventName(eventName);
-  const data = JSON.parse(payload.toString());
-
-  console.log(`Received ${event} event for ${table} with ID ${data.id}`);
-  if (owner) {
-    console.log(`Event owner: ${owner}`);
-  }
-}
-```
-
-For more detailed examples and API documentation, refer to the [API Reference](./docs/api/index.html).
-
-
-## Contracts APIs (Chaincode)
-
-The following examples are based on the contracts in for-fabric/src/contracts and reflect the patterns used by the unit/integration tests.
-
-### FabricCrudContract<M>
-
-Description: Base contract exposing CRUD endpoints for a model class. It uses Repository and DeterministicSerializer under the hood.
-
-```typescript
-import { Context, Transaction, Contract } from 'fabric-contract-api';
-import { model, ModelArg, required } from '@decaf-ts/decorator-validation';
-import { BaseModel, pk } from '@decaf-ts/core';
-import { FabricCrudContract } from '@decaf-ts/for-fabric/contracts';
-
-@model()
-class Person extends BaseModel {
-  @pk({ type: 'Number' })
-  id!: number;
-  @required() name!: string;
-  constructor(arg?: ModelArg<Person>) { super(arg); }
-}
-
-export class PersonContract extends FabricCrudContract<Person> {
-  constructor() {
-    super('PersonContract', Person);
-  }
-
-  @Transaction(false)
-  async ping(ctx: Context): Promise<string> {
-    // Uses FabricCrudContract.logFor
-    this.logFor(ctx).info('ping');
-    return 'pong';
-  }
-}
-```
-
-Usage in tests: see tests/unit/contracts.test.ts pattern where a SerializedCrudContract subclass is exercised; FabricCrudContract is similar but takes/returns objects instead of JSON strings.
-
-### SerializedCrudContract<M>
-
-Description: Same endpoints as FabricCrudContract but takes and returns JSON strings. Useful for simple clients. Based on tests/unit/contracts.test.ts.
-
-```typescript
-import { Context } from 'fabric-contract-api';
-import { model, ModelArg, required } from '@decaf-ts/decorator-validation';
-import { BaseModel, pk } from '@decaf-ts/core';
-import { SerializedCrudContract } from '@decaf-ts/for-fabric/contracts';
-
-@model()
-class TestModel extends BaseModel {
-  @pk({ type: 'Number' }) id!: number;
-  @required() name!: string;
-  @required() nif!: string;
-  constructor(arg?: ModelArg<TestModel>) { super(arg); }
-}
-
-export class TestModelContract extends SerializedCrudContract<TestModel> {
-  constructor() {
-    super('TestModelContract', TestModel);
-  }
-}
-
-// Example invocation (mirrors unit test usage)
-async function createExample(contract: TestModelContract, ctx: Context) {
-  const payload = new TestModel({ name: 'Alice', nif: '123456789' }).serialize();
-  const resultJson = await contract.create(ctx, payload);
-  const created = new TestModel(JSON.parse(resultJson));
-  return created;
-}
-```
-
-### FabricContractRepository<M>
-
-Description: Chaincode-side repository used inside contract methods to persist and query models.
-
-```typescript
-import { Context } from 'fabric-contract-api';
-import { Repo } from '@decaf-ts/core';
-import { model, required, ModelArg } from '@decaf-ts/decorator-validation';
-import { BaseModel, pk } from '@decaf-ts/core';
-import { FabricContractRepository } from '@decaf-ts/for-fabric/contracts';
-
-@model()
-class Asset extends BaseModel {
-  @pk() id!: string;
-  @required() owner!: string;
-  constructor(arg?: ModelArg<Asset>) { super(arg); }
-}
-
-export class AssetContract extends Contract {
-  private repo: Repo<Asset, any, any, any, any>;
-  constructor() {
-    super('AssetContract');
-    this.repo = new FabricContractRepository<Asset>(new (require('@decaf-ts/for-fabric').contracts.FabricContractAdapter)(), Asset);
-  }
-
-  @Transaction()
-  async Create(ctx: Context, id: string, owner: string): Promise<void> {
-    const m = new Asset({ id, owner });
-    await this.repo.create(m, ctx as any);
-  }
-
-  @Transaction(false)
-  async Read(ctx: Context, id: string): Promise<Asset> {
-    return this.repo.read(id, ctx as any);
-  }
-
-  @Transaction(false)
-  async QueryByOwner(ctx: Context, owner: string): Promise<Asset[]> {
-    return this.repo.raw({ selector: { owner } } as any, true, ctx as any);
-  }
-}
-```
-
-### FabricContractDBSequence
-
-Description: World-state backed sequences for generating incremental values.
-
-```typescript
-import { Context } from 'fabric-contract-api';
-import { FabricContractDBSequence } from '@decaf-ts/for-fabric/contracts';
-import { FabricContractAdapter } from '@decaf-ts/for-fabric/contracts';
-
-const adapter = new FabricContractAdapter();
-
-export class OrderContract extends Contract {
-  private orderSeq = new FabricContractDBSequence({
-    name: 'orderSeq',
-    type: 'Number',
-    startWith: 1,
-    incrementBy: 1,
-  }, adapter);
-
-  @Transaction()
-  async CreateOrder(ctx: Context): Promise<number> {
-    const next = await this.orderSeq.next(ctx as any);
-    // use next as order id
-    return next as number;
-  }
-
-  @Transaction(false)
-  async NextRange(ctx: Context, count: number): Promise<number[]> {
-    return (await this.orderSeq.range(count, ctx as any)) as number[];
-  }
-}
-```
-
-### FabricStatement<M,R>
-
-Description: Bridge to run Mango queries through the Fabric adapter and get typed models back; used internally by repositories and also directly in advanced cases. See tests/unit/erc20conttract.test.ts mocking CouchDBStatement processing.
-
-```typescript
-import { FabricStatement } from '@decaf-ts/for-fabric/contracts';
-import { FabricContractAdapter } from '@decaf-ts/for-fabric/contracts';
-import { FabricContractContext } from '@decaf-ts/for-fabric/contracts';
-import { MangoQuery } from '@decaf-ts/for-couchdb';
-import { Model } from '@decaf-ts/decorator-validation';
-
-class MyModel extends Model {}
-
-const adapter = new FabricContractAdapter();
-
-async function query(ctx: FabricContractContext) {
-  const stmt = new FabricStatement<MyModel, MyModel[]>(adapter, ctx);
-  const models = await stmt.raw<MyModel[]>({ selector: { type: 'MyModel' } } as MangoQuery);
-  return models;
-}
-```
-
-### ContractLogger
-
-Description: Context-aware logger bound to Fabric’s Context, honoring log levels.
-
-```typescript
-import { Context, Transaction } from 'fabric-contract-api';
-import { Contract } from 'fabric-contract-api';
-import { ContractLogger } from '@decaf-ts/for-fabric/contracts';
-
-export class LoggableContract extends Contract {
-  @Transaction()
-  async DoWork(ctx: Context): Promise<void> {
-    const log = new ContractLogger('LoggableContract', { level: 'info' }, ctx as any);
-    log.info('Starting work');
-    // ... work ...
-    log.debug('Finished');
-  }
-}
-```
-
-### FabricContractRepositoryObservableHandler
-
-Description: Emits Fabric events for repository operations. You can also use it directly to emit a custom event.
-
-```typescript
-import { FabricContractRepositoryObservableHandler } from '@decaf-ts/for-fabric/contracts';
-import { OperationKeys } from '@decaf-ts/db-decorators';
-import { FabricContractContext } from '@decaf-ts/for-fabric/contracts';
-import { MiniLogger } from '@decaf-ts/logging';
-
-async function emitExample(ctx: FabricContractContext) {
-  const handler = new FabricContractRepositoryObservableHandler();
-  const log = new MiniLogger('obs');
-  await handler.updateObservers(log as any, 'assets', OperationKeys.CREATE, 'asset1', ctx);
-}
-```
-
-### FabricContractContext
-
-Description: Access Fabric-specific context inside contracts.
-
-```typescript
-import { FabricContractContext } from '@decaf-ts/for-fabric/contracts';
+When `allow(context)` returns `false`, the mirror decorator does nothing for that invocation: no mirrored reads/writes and no mirror flags on the context. `@privateData` and `@sharedData` mark fields as transient so the adapter stores them in the named collections; `@mirror` routes reads/writes for matching MSPs into the mirror collection.
+
+### Events, logging, and context
+
+```ts
+import { FabricContractContext, ContractLogger } from "@decaf-ts/for-fabric/contracts";
+import { FabricContractRepositoryObservableHandler } from "@decaf-ts/for-fabric/contracts";
+import { OperationKeys } from "@decaf-ts/db-decorators";
+import { LogLevel } from "@decaf-ts/logging";
 
 function readContext(ctx: FabricContractContext) {
   const ts = ctx.timestamp; // Date from stub.getDateTimestamp()
-  const id = ctx.identity.getID();
-  ctx.logger.info(`Tx by ${id} at ${ts.toISOString()}`);
+  const id = ctx.identity.getID(); // ClientIdentity
+  const logger = new ContractLogger("MyContract", { level: LogLevel.info }, chaincodeCtx);
+  logger.info(`Tx by ${id} at ${ts.toISOString()}`);
 }
+
+const handler = new FabricContractRepositoryObservableHandler([OperationKeys.CREATE]);
+await handler.updateObservers("assets", OperationKeys.CREATE, "asset1", ctx);
 ```
 
-### FabricERC20Contract (sample)
+`FabricContractRepositoryObservableHandler` emits `stub.setEvent(generateFabricEventName(table, event, owner), payload)`; pass a custom `supportedEvents` list to restrict which operations emit events. Contract repositories also support `Observer.on` registration via `repo.observe(observer)`; `refresh` receives `(table, event, id, owner?, payload?, ctx)`.
 
-Description: Full ERC20 implementation used in tests (see tests/unit/erc20conttract.test.ts).
+### ERC20 sample (internal source)
 
-```typescript
-import { FabricERC20Contract } from '@decaf-ts/for-fabric/contracts';
-import { FabricContractContext } from '@decaf-ts/for-fabric/contracts';
+An ERC20 implementation and models (`FabricERC20Contract`, `ERC20Token`, `ERC20Wallet`, `Allowance`) live under `src/contracts/erc20/`, but `@decaf-ts/for-fabric/contracts` does not re-export those classes today (it exports only `contracts` and `FabricStatement`). To use the sample, import it from the package's source paths (`for-fabric/src/contracts/erc20/erc20contract` and `for-fabric/src/contracts/erc20/models`) or copy it into your chaincode package. The contract's `Initialize(ctx, token)` accepts an `ERC20Token` and returns `true` when initialization succeeds.
 
-const contract = new FabricERC20Contract('TestToken');
+## Contract bootstrap
 
-async function initAndRead(ctx: FabricContractContext) {
-  const created = await contract.Initialize(ctx, 'TestToken', 'TT', 18);
-  if (created) {
-    const name = await contract.TokenName(ctx);
-    const decimals = await contract.Decimals(ctx);
-    return { name, decimals };
-  }
-  throw new Error('Init failed');
-}
-```
+Use `@decaf-ts/for-fabric/contracts/bootstrap` at contract entrypoints/tests; importing `@decaf-ts/for-fabric/contracts` already triggers its side effects. It imports Decaf core, decorator-validation, db-decorators, injectable-decorators, transactional-decorators, ui-decorators, for-couchdb, Fabric overrides, shared overrides, and contract overrides.
 
-### Notes on tests as examples
+## FAQ / Known Issues
 
-- tests/unit/contracts.test.ts shows creating a SerializedCrudContract and calling create(ctx, jsonPayload) with a mocked Fabric Context.
-- tests/unit/erc20conttract.test.ts demonstrates initializing the ERC20 contract and reading TokenName.
-- tests/integration/Serialized-Contract.test.ts shows end-to-end JSON-based CRUD flows via the serialized contract, including create, read, update and rich queries.
-
-These patterns are mirrored in the examples above to ensure correctness and consistency with the repository’s test suite.
-
+- **`FabricAdapter` / `FabricDispatch` do not exist.** Client classes are `FabricClientAdapter`, `FabricClientDispatch`, `FabricClientRepository`, `FabricClientContext`; import them from `@decaf-ts/for-fabric/client` or the root.
+- **Root does not export contracts.** Contracts live under `@decaf-ts/for-fabric/contracts` (the root only exports client + shared). Import the contracts entrypoint before defining chaincode classes.
+- **`PeerConfig` fields:** use `cryptoPath`, `keyCertOrDirectoryPath`, `certCertOrDirectoryPath`, `tlsCert`, `peerEndpoint`, `peerHostAlias`, `chaincodeName`, `channel`, `mspId`, and timeouts (`evaluateTimeout`, `endorseTimeout`, `submitTimeout`, `commitTimeout`). `tlsCertPath`/`certDirectoryPath`/`keyDirectoryPath`/`channelName`/`caTlsCertificate` from older examples are not `PeerConfig` fields.
+- **`FabricContractDBSequence` does not exist.** Sequences are created through `adapter.Sequence(options)`; the internal `FabricContractSequence` class (and `CustomizableSequence`) is not re-exported from `@decaf-ts/for-fabric/contracts`.
+- **`FabricContractStatement` is named `FabricStatement`.** It is exported from `@decaf-ts/for-fabric/contracts`.
+- **ERC20 sample classes are not package exports:** `src/contracts/erc20/index.ts` only exports the `contracts` array and `FabricStatement`; import the sample from source paths or copy it.
+- **`FabricClientStatement` / `FabricClientPaginator` are internal:** use `repo.statement(...)`/repo pagination methods instead of importing them from the client entrypoint.
+- **`logFor` is not a FabricCrudContract method.** Use `ContractLogger` or the protected `logCtx`/`log` helpers inside contracts.
+- **Model decorators:** use Decaf `@model()`, `@table()`, `@pk()`, `@column()`, not `@id()`/`@property()`.
+- **Flavour:** `FabricFlavour` is `"hlf-fabric"` (not `"fabric"`). Use `@uses(FabricFlavour)` from `@decaf-ts/decoration`.
+- **Client raw statements:** `FabricClientRepository` sets `allowRawStatements: false`; use prepared methods. The chaincode-side `FabricContractRepository` allows raw statements.
+- **CreatedBy fields in chaincode** need `ctx.identity`/`clientIdentity`; missing identity throws `UnsupportedError`.
 
 ## Coding Principles
 
