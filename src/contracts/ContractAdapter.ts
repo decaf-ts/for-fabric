@@ -2,8 +2,10 @@ import "@decaf-ts/core";
 import {
   CouchDBAdapter,
   CouchDBKeys,
+  IndexPlanningError,
   MangoQuery,
   ViewResponse,
+  generateIndexName,
   requireGeneratedUseIndex,
   ensureDeterministicSort as couchEnsureDeterministicSort,
   getSortDirection,
@@ -90,6 +92,7 @@ import {
 } from "@decaf-ts/decoration";
 import { FabricContractPaginator } from "./FabricContractPaginator";
 import { MissingContextError } from "../shared/errors";
+import { mspIdMatches } from "../shared/msp";
 import { SegregatedModel } from "../shared/index";
 import { FabricContractDispatch } from "./FabricContractDispatch";
 
@@ -124,7 +127,7 @@ type PrivateSyntheticBookmark = {
  * @param {M} model - The model instance being created or updated
  * @return {Promise<void>} A promise that resolves when the operation is complete
  * @function createdByOnFabricCreateUpdate
- * @memberOf module:fabric.contracts
+ * @memberOf module:for-fabric.contracts
  * @mermaid
  * sequenceDiagram
  *   participant F as createdByOnNanoCreateUpdate
@@ -295,9 +298,24 @@ export class FabricContractAdapter extends CouchDBAdapter<
       return;
     }
 
-    requireGeneratedUseIndex(clazz, query, log, {
-      requireSortCoverage: true,
-    });
+    try {
+      requireGeneratedUseIndex(clazz, query, log, {
+        requireSortCoverage: true,
+      });
+    } catch (e: unknown) {
+      if (
+        e instanceof IndexPlanningError &&
+        /no model fields/i.test(e.message || "")
+      ) {
+        const tableIndexName = generateIndexName([CouchDBKeys.TABLE]);
+        query.use_index = [tableIndexName, tableIndexName];
+        log?.warn?.(
+          `Query on ${tableName} has no indexable model fields; using table index ${tableIndexName}`
+        );
+        return;
+      }
+      throw e;
+    }
   }
 
   private static countSelectorFieldOccurrences(
@@ -912,6 +930,17 @@ export class FabricContractAdapter extends CouchDBAdapter<
     return model;
   }
 
+  /**
+   * @description Creates multiple records in the state database
+   * @summary Creates each supplied record via {@link create} while overriding the context with `noEmitSingle: true` so the enclosing bulk operation emits one bulk event instead of one event per record.
+   * @template M - The model type
+   * @param {Constructor<M>} tableName - The model constructor
+   * @param {PrimaryKeyType[]} id - The record identifiers, matching `model` by index
+   * @param {Array<Record<string, any>>} model - The records to create
+   * @param {...ContextualArgs<FabricContractContext>} args - Additional contextual arguments including the contract context
+   * @return {Promise<Array<Record<string, any>>>} Promise resolving to the created records
+   * @throws {InternalError} When `id` and `model` lengths differ
+   */
   override async createAll<M extends Model>(
     tableName: Constructor<M>,
     id: PrimaryKeyType[],
@@ -920,11 +949,17 @@ export class FabricContractAdapter extends CouchDBAdapter<
   ): Promise<Record<string, any>[]> {
     if (id.length !== model.length)
       throw new InternalError("Ids and models must have the same length");
-    const { log, ctxArgs } = this.logCtx(args, this.createAll);
+    const { log, ctx, ctxArgs } = this.logCtx(args, this.createAll);
     const tableLabel = Model.tableName(tableName);
     log.debug(`Creating ${id.length} entries ${tableLabel} table`);
+    const singleCtxArgs = [
+      ...ctxArgs.slice(0, -1),
+      ctx.override({ noEmitSingle: true }),
+    ] as unknown as ContextualArgs<Context<FabricContractFlags>>;
     return Promise.all(
-      id.map((i, count) => this.create(tableName, i, model[count], ...ctxArgs))
+      id.map((i, count) =>
+        this.create(tableName, i, model[count], ...singleCtxArgs)
+      )
     );
   }
 
@@ -1160,11 +1195,12 @@ export class FabricContractAdapter extends CouchDBAdapter<
 
   /**
    * @description Deletes a record from the state database
-   * @summary Retrieves a record and then removes it from the Fabric state database
-   * @param {string} tableName - The name of the table/collection
-   * @param {string | number} id - The record identifier to delete
-   * @param {...any[]} args - Additional arguments, including the chaincode stub and logger
-   * @return {Promise<Record<string, any>>} Promise resolving to the deleted record
+   * @summary Removes the record from the Fabric state database. When a mirror collection is active in the context it deletes directly from that private mirror collection without reading the record first and returns an empty object; otherwise it deletes public state and any segregated collections for the record.
+   * @param {Constructor<M>} clazz - The model constructor
+   * @param {PrimaryKeyType} id - The record identifier to delete
+   * @param {...ContextualArgs<Context<FabricContractFlags>>} args - Additional contextual arguments including the chaincode stub and logger
+   * @return {Promise<Record<string, any>>} Promise resolving to the deleted record, or an empty object for mirror/fully segregated deletes
+   * @throws {BaseError} Parsed authorization or state errors
    */
   async delete<M extends Model>(
     clazz: Constructor<M>,
@@ -1184,11 +1220,8 @@ export class FabricContractAdapter extends CouchDBAdapter<
 
     if (mirrorCollection) {
       try {
-        model = await this.forPrivate(mirrorCollection).readState(
-          composedKey,
-          ctx
-        );
         await this.forPrivate(mirrorCollection).deleteState(composedKey, ctx);
+        model = {};
       } catch (e: unknown) {
         throw this.parseError(e as Error);
       }
@@ -2127,6 +2160,17 @@ export class FabricContractAdapter extends CouchDBAdapter<
     return new FabricStatement(this as any, overrides);
   }
 
+  /**
+   * @description Updates multiple records in the state database
+   * @summary Updates each supplied record via {@link update} while overriding the context with `noEmitSingle: true` so the enclosing bulk operation emits one bulk event instead of one event per record.
+   * @template M - The model type
+   * @param {Constructor<M>} tableName - The model constructor
+   * @param {PrimaryKeyType[]} id - The record identifiers, matching `model` by index
+   * @param {Array<Record<string, any>>} model - The records to update
+   * @param {...ContextualArgs<FabricContractContext>} args - Additional contextual arguments including the contract context
+   * @return {Promise<Array<Record<string, any>>>} Promise resolving to the updated records
+   * @throws {InternalError} When `id` and `model` lengths differ
+   */
   override async updateAll<M extends Model>(
     tableName: Constructor<M>,
     id: PrimaryKeyType[],
@@ -2135,11 +2179,17 @@ export class FabricContractAdapter extends CouchDBAdapter<
   ): Promise<Record<string, any>[]> {
     if (id.length !== model.length)
       throw new InternalError("Ids and models must have the same length");
-    const { log, ctxArgs } = this.logCtx(args, this.updateAll);
+    const { log, ctx, ctxArgs } = this.logCtx(args, this.updateAll);
     const tableLabel = Model.tableName(tableName);
     log.debug(`Updating ${id.length} entries ${tableLabel} table`);
+    const singleCtxArgs = [
+      ...ctxArgs.slice(0, -1),
+      ctx.override({ noEmitSingle: true }),
+    ] as unknown as ContextualArgs<Context<FabricContractFlags>>;
     return Promise.all(
-      id.map((i, count) => this.update(tableName, i, model[count], ...ctxArgs))
+      id.map((i, count) =>
+        this.update(tableName, i, model[count], ...singleCtxArgs)
+      )
     );
   }
 
@@ -2329,7 +2379,7 @@ export class FabricContractAdapter extends CouchDBAdapter<
     const msp = this.getContextMsp(ctx);
     if (!msp) return;
     if (
-      msp === mirrorMeta.mspId ||
+      mspIdMatches(msp, mirrorMeta.mspId) ||
       (mirrorMeta.condition && mirrorMeta.condition(msp))
     ) {
       throw new AuthorizationError(
@@ -2425,6 +2475,18 @@ export class FabricContractAdapter extends CouchDBAdapter<
     return FabricContractAdapter.parseError(reason || err);
   }
 
+  /**
+   * @description Resolves the logging and Fabric contract context for an operation
+   * @summary Normalizes a raw Fabric `Context`-like object carrying `stub` and `identity`/`clientIdentity` into a `FabricContractContext`, merges optional override flags (including transient-map overrides when `allowContextTransientMap` is enabled), and delegates to the base `Adapter.logCtx`. When `allowCreate` is true the resolved context also exposes `stub` and `identity` at the top level.
+   * @template ARGS - Additional non-contextual argument tuple type
+   * @template METHOD - The operation or method key
+   * @param {MaybeContextualArg<FabricContractContext, ARGS>} args - Operation arguments and optional context
+   * @param {METHOD} operation - The operation or method identifier
+   * @param {boolean} [allowCreate=false] - Whether a new context may be created and returned asynchronously
+   * @param {Partial<FlagsOf<FabricContractContext>> | Ctx} [overrides] - Optional context flag overrides
+   * @return {FabricContextualizedArgs|Promise<FabricContextualizedArgs>} The contextualized arguments
+   * @throws {InternalError} When context creation returns a non-FabricContractContext
+   */
   protected override logCtx<
     ARGS extends any[] = any[],
     METHOD extends MethodOrOperation = MethodOrOperation,
@@ -2464,7 +2526,32 @@ export class FabricContractAdapter extends CouchDBAdapter<
         FabricContextualizedArgs<ARGS, METHOD extends string ? true : false>
       >
     | FabricContextualizedArgs<ARGS, METHOD extends string ? true : false> {
-    const ctx = args[args.length - 1];
+    const rawArgs = args as any[];
+    const rawContext = rawArgs[rawArgs.length - 1];
+    if (
+      rawContext &&
+      typeof rawContext === "object" &&
+      !(rawContext instanceof FabricContractContext) &&
+      !(rawContext instanceof Context) &&
+      rawContext.stub &&
+      (rawContext.identity || rawContext.clientIdentity)
+    ) {
+      const identity = rawContext.identity || rawContext.clientIdentity;
+      const overrideFlags =
+        overrides instanceof FabricContractContext ||
+        overrides instanceof Context
+          ? overrides.toOverrides()
+          : overrides || {};
+      rawArgs[rawArgs.length - 1] = new FabricContractContext().accumulate(
+        Object.assign({}, overrideFlags, {
+          stub: rawContext.stub,
+          identity,
+          clientIdentity: rawContext.clientIdentity || identity,
+        }) as any
+      );
+    }
+
+    const ctx = rawArgs[rawArgs.length - 1];
     let mergedOverrides = overrides as
       | Partial<FlagsOf<FabricContractContext>>
       | Ctx
@@ -2522,6 +2609,16 @@ export class FabricContractAdapter extends CouchDBAdapter<
     return JSON.parse(Buffer.from(raw).toString("utf8"));
   }
 
+  /**
+   * @description Emits a contract event through the registered observable handler
+   * @summary Emits events for public, partially segregated and fully segregated models. Deselected when `noEmit` is set, when the context is an internal `@mirror` write (`mirror`/`mirrorCollection`) or when no stub is present. Single vs bulk emission is controlled by `noEmitSingle`/`noEmitBulk`; the submitting MSP (from the stub creator) is passed as owner and an optional payload is forwarded for public projection.
+   * @param {Constructor<any> | string} table - The model constructor or table name
+   * @param {OperationKeys | BulkCrudOperationKeys | string} event - The event type or custom event name
+   * @param {EventIds} id - The event identifier or identifiers
+   * @param {...ContextualArgs<FabricContractContext>} args - Contextual arguments including optional payload and contract context
+   * @return {Promise<void>} Promise that resolves when the event is emitted or skipped
+   * @throws {InternalError} When no observer handler has been initialized
+   */
   override async updateObservers(
     table: Constructor<any> | string,
     event: OperationKeys | BulkCrudOperationKeys | string,
@@ -2533,8 +2630,12 @@ export class FabricContractAdapter extends CouchDBAdapter<
         "ObserverHandler not initialized. Did you register any observables?"
       );
     const { log, ctx, ctxArgs } = this.logCtx(args, this.updateObservers);
-    if (ctx.isFullySegregated) return;
     if (ctx.getOrUndefined("noEmit")) return;
+    if (
+      ctx.getOrUndefined("mirror") ||
+      ctx.getOrUndefined("mirrorCollection")
+    )
+      return;
     if (!ctx.stub) return;
     const isBulk = Array.isArray(id);
     const emitSingle = !ctx.getOrUndefined("noEmitSingle");

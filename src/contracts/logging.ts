@@ -201,7 +201,7 @@ export class ContractLogger extends MiniLogger {
  * @param {Ctx} ctx - The Fabric chaincode context
  * @return {ContractLogger} A new ContractLogger instance
  * @function factory
- * @memberOf module:fabric.contracts
+ * @memberOf module:for-fabric.contracts
  */
 const factory: LoggerFactory = (
   object?: string,

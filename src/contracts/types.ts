@@ -9,7 +9,7 @@ import { FabricFlags } from "../shared/index";
  * @param {RepositoryFlags} [base] - Base repository flags that these Fabric-specific flags extend
  * @return {void}
  * @interface FabricContractFlags
- * @memberOf module:fabric.contracts
+ * @memberOf module:for-fabric.contracts
  */
 export interface FabricContractFlags extends FabricFlags {
   /**

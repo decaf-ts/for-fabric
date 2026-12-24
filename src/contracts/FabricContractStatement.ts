@@ -26,18 +26,21 @@ import {
 
 /**
  * @description Statement wrapper for executing Mango queries within Fabric contracts
- * @summary Bridges CouchDB-style queries to Fabric via the FabricContractAdapter, handling identity and primary key projection when needed.
+ * @summary Bridges CouchDB-style queries to Fabric via the FabricContractAdapter, handling identity and primary key projection when needed and resolving aggregate selectors through manual aggregation metadata.
  * @template M - Model type this statement operates on
  * @template R - Result type returned by the statement
- * @param {FabricContractAdapter} adapter - The Fabric contract adapter used for raw execution
- * @param {FabricContractContext} ctx - The Fabric contract context carrying stub and identity
- * @return {void}
+ * @param {CouchDBAdapter<any, void, FabricContractContext>} adapter - The Fabric contract adapter used for raw execution
+ * @param {Partial<AdapterFlags>} [overrides] - Optional adapter flags overriding the statement defaults
  * @class FabricStatement
+ * @extends {CouchDBStatement<M, CouchDBAdapter<any, void, FabricContractContext>, R>}
  * @example
- * const stmt = new FabricStatement<MyModel, MyModel[]>(adapter, ctx);
- * const result = await stmt.raw<MyModel[]>({ selector: { type: 'MyModel' } });
+ * ```typescript
+ * const stmt = new FabricStatement<MyModel, MyModel[]>(adapter);
+ * const result = await stmt.raw<MyModel[]>({ selector: { type: "MyModel" } });
+ * ```
  * @mermaid
  * sequenceDiagram
+ *   autonumber
  *   participant App
  *   participant Statement
  *   participant Adapter
@@ -71,6 +74,75 @@ export class FabricStatement<M extends Model, R> extends CouchDBStatement<
       (arg) => arg !== undefined && arg !== null
     ) as MaybeContextualArg<FabricContractContext>;
     return super.executionPrefix(method, ...newArgs);
+  }
+
+  /**
+   * @description Indicates aggregates are evaluated manually
+   * @summary Fabric contracts do not expose CouchDB map/reduce views, so aggregate selectors are always computed manually by the adapter.
+   * @return {boolean} Always true
+   */
+  protected override shouldUseManualAggregation(): boolean {
+    return true;
+  }
+
+  /**
+   * @description Builds manual aggregation metadata for the statement's aggregate selector
+   * @summary Maps avg, countDistinct, count, max, min, sum and distinct selectors to the descriptor object consumed by the adapter's manual aggregation path. Uses empty `ddoc`/`view` descriptors because Fabric has no CouchDB views; countDistinct and distinct include the `countDistinct` flag.
+   * @return {any} The aggregate descriptor, or undefined when no selector or no aggregate selector is set
+   */
+  protected override buildAggregateInfo(): any {
+    if (!this.fromSelector) return undefined;
+    const descriptor = () => ({
+      ddoc: "",
+      view: "",
+      options: {},
+    });
+    const info = (
+      kind: string,
+      attribute?: string,
+      countDistinct: boolean = false
+    ) => ({
+      kind,
+      meta: {
+        kind,
+        attribute,
+      },
+      descriptor: descriptor(),
+      ...(countDistinct ? { countDistinct: true } : {}),
+    });
+
+    if (this.avgSelector) {
+      return {
+        kind: "avg",
+        attribute: String(this.avgSelector),
+        sumDescriptor: descriptor(),
+        countDescriptor: descriptor(),
+      };
+    }
+
+    if (typeof this.countDistinctSelector !== "undefined") {
+      const attribute =
+        this.countDistinctSelector == null
+          ? undefined
+          : String(this.countDistinctSelector);
+      return info("distinct", attribute, true);
+    }
+
+    if (typeof this.countSelector !== "undefined") {
+      const attribute =
+        this.countSelector == null
+          ? undefined
+          : String(this.countSelector);
+      return info("count", attribute);
+    }
+
+    if (this.maxSelector) return info("max", String(this.maxSelector));
+    if (this.minSelector) return info("min", String(this.minSelector));
+    if (this.sumSelector) return info("sum", String(this.sumSelector));
+    if (this.distinctSelector)
+      return info("distinct", String(this.distinctSelector));
+
+    return undefined;
   }
 
   protected override build(): MangoQuery {

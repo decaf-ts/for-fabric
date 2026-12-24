@@ -13,6 +13,7 @@ import { BatchPattern, DatePattern } from "../models/constants";
 import { gtin } from "../models/gtin";
 import { historyDec } from "../models/history-dec";
 import {
+  contract,
   FabricFlavour,
   mirror,
   NamespaceCollection,
@@ -20,8 +21,15 @@ import {
   sharedData,
 } from "../../shared/index";
 
+/**
+ * @description Shared product batch model bound to OtherBatchContract
+ * @summary Tracks batches in the shared namespace with a composed product code/batch number primary key, mirrored history and a delete block. It is explicitly mapped to `OtherBatchContract` so batch operations route to that contract.
+ * @class OtherBatchShared
+ * @extends {BaseIdentifiedModel}
+ */
 @description("Represents a shared product batch")
 @uses(FabricFlavour)
+@contract("OtherBatchContract")
 @BlockOperations([OperationKeys.DELETE])
 @table("other_batch_shared")
 @sharedData(NamespaceCollection("decaf-namespace"))

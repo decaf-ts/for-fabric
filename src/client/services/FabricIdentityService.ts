@@ -47,8 +47,12 @@ export class FabricIdentityService extends ClientBasedService<
     super();
   }
 
-  protected get rootClient(): { newCertificateService: any } {
-    return (this.client as any)["_FabricCaServices"] as any;
+  /**
+   * @description The underlying Fabric CAServices client
+   * @return {FabricCAServices} The configured CA client
+   */
+  protected get rootClient(): FabricCAServices {
+    return this.client;
   }
 
   protected get user(): User {
@@ -59,8 +63,12 @@ export class FabricIdentityService extends ClientBasedService<
     return this._user;
   }
 
+  /**
+   * @description The CA certificate service
+   * @return {any} Certificate service created from the CA client
+   */
   protected get certificates() {
-    return this.rootClient.newCertificateService();
+    return (this.rootClient as any).newCertificateService();
   }
 
   protected get affiliations(): AffiliationService {
@@ -202,7 +210,12 @@ export class FabricIdentityService extends ClientBasedService<
     const log = ctx.logger.for(this.getAffiliations);
     log.verbose(`Retrieving Affiliations under CA ${this.config.caName}`);
     const response = (await this.affiliations.getAll(this.user)).result;
-    log.verbose(`Found ${response.a.length} Affiliations`);
+    const affiliations: any =
+      (response as any)?.affiliations ?? (response as any)?.a ?? {};
+    const count = Array.isArray(affiliations)
+      ? affiliations.length
+      : Object.keys(affiliations || {}).length;
+    log.verbose(`Found ${count} Affiliations`);
     log.debug(JSON.stringify(response));
     return response;
   }

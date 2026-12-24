@@ -215,7 +215,7 @@ export function getStubMock() {
       );
     },
 
-    getCreator: async () => {
+    getCreator: () => {
       return {
         idBytes: Buffer.from("creatorID"),
         mspid: "Aeon",

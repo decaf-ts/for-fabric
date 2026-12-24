@@ -1,5 +1,5 @@
 import { stringFormat } from "@decaf-ts/decorator-validation";
-import { Logger, MiniLogger } from "@decaf-ts/logging";
+import { isBrowser, Logger, MiniLogger } from "@decaf-ts/logging";
 import { Identity, Signer, signers } from "@hyperledger/fabric-gateway";
 import { CryptoSetting, ICryptoSuite, User } from "fabric-common";
 import { HSMOptions } from "../shared/types";
@@ -200,6 +200,12 @@ export class CoreUtils {
     return (await promises.readFile(filePath)).toString();
   }
 
+  /**
+   * @description Builds a Fabric Gateway signer from a private key
+   * @summary Reads the first private key file from the directory (or accepts raw key content) and creates a Fabric Gateway signer. In Node it uses `crypto.createPrivateKey`; in browsers it extracts the key through SubtleCrypto/WebCrypto.
+   * @param {string} keyDirectoryPath - Directory containing the private key file, or raw private key content
+   * @return {Promise<Signer>} A Fabric Gateway private key signer
+   */
   static async getSigner(keyDirectoryPath: string): Promise<Signer> {
     const signerFileReader = async (path: string) => {
       const { promises } = await normalizeImport(import("fs"));
@@ -211,9 +217,14 @@ export class CoreUtils {
       keyDirectoryPath,
       signerFileReader
     )) as Buffer;
-    const privateKey = await this.extractPrivateKey(privateKeyPem);
-    const keys = Object.getOwnPropertySymbols(privateKey);
-    const k = (privateKey as any)[keys[0]];
+    let k: any;
+    if (isBrowser()) {
+      const privateKey = await this.extractPrivateKey(privateKeyPem);
+      const keys = Object.getOwnPropertySymbols(privateKey);
+      k = (privateKey as any)[keys[0]];
+    } else {
+      k = crypto.createPrivateKey(privateKeyPem);
+    }
     // --
 
     return signers.newPrivateKeySigner(k as any);

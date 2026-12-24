@@ -4816,7 +4816,7 @@ describe("Deploy Pharmaledger Infrastructure", () => {
           );
 
           execSync(
-            `LEVEL=verbose node ${fabricCliFile} extract-indexes --folder ./lib/cjs/contract/trackedModels --outDir ${outDir}`,
+            `LEVEL=verbose node ${fabricCliFile} extract-indexes --folder ./lib/cjs/contract/models --outDir ${outDir}`,
             {
               stdio: "inherit",
               cwd: repoRoot,
@@ -4836,7 +4836,7 @@ describe("Deploy Pharmaledger Infrastructure", () => {
             );
 
             execSync(
-              `LEVEL=verbose node ${fabricCliFile} extract-collections --folder ./lib/cjs/contract/trackedModels --outDir ${outDir} --mspIds '${mspIds}' --mainMspId ${generateMspId(InfrastructureEnvironment.orgName.toLowerCase())}`,
+              `LEVEL=verbose node ${fabricCliFile} extract-collections --folder ./lib/cjs/contract/models --outDir ${outDir} --mspIds '${mspIds}' --mainMspId ${generateMspId(InfrastructureEnvironment.orgName.toLowerCase())}`,
               {
                 stdio: "inherit",
                 cwd: repoRoot,
@@ -5344,7 +5344,7 @@ describe("Deploy Pharmaledger Infrastructure", () => {
             // .setCollectionsConfigPath(
             //   `/etc/hyperledger/contract/${InfrastructureEnvironment.contract.name}/META-INF/collections_config.json`
             // )
-            .build();
+            .build() + " --waitForEventTimeout 180s";
 
           logger.info(`Running command: ${cmd}`);
           await orchestrator.executeInContainer(containerName, cmd.split(" "));
@@ -5941,7 +5941,7 @@ describe("Deploy Pharmaledger Infrastructure", () => {
                 ? `/etc/hyperledger/contract/${InfrastructureEnvironment.contract.name}/META-INF/collections_config.json`
                 : undefined
             )
-            .build();
+            .build() + " --waitForEventTimeout 180s";
 
           logger.info(`Running command: ${cmd}`);
           await orchestrator.executeInContainer(containerName, cmd.split(" "));

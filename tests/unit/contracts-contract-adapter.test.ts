@@ -321,7 +321,7 @@ describe("contracts/ContractAdapter helpers", () => {
       );
     });
 
-    it("skips notifications when context marks fully segregated", async () => {
+    it("notifies observers even when context marks fully segregated", async () => {
       const adapter = createAdapter();
       const handler = { updateObservers: jest.fn() };
       Object.defineProperty(adapter, "observerHandler", {
@@ -338,7 +338,14 @@ describe("contracts/ContractAdapter helpers", () => {
         ctx
       );
 
-      expect(handler.updateObservers).not.toHaveBeenCalled();
+      expect(handler.updateObservers).toHaveBeenCalledWith(
+        "table",
+        OperationKeys.CREATE,
+        "id-1",
+        "Org1MSP",
+        undefined,
+        ctx
+      );
     });
 
     it("respects noEmitSingle flag", async () => {
@@ -359,6 +366,62 @@ describe("contracts/ContractAdapter helpers", () => {
       );
 
       expect(handler.updateObservers).not.toHaveBeenCalled();
+    });
+
+    it("suppresses native events for internal mirror writes", async () => {
+      const adapter = createAdapter();
+      const handler = { updateObservers: jest.fn() };
+      Object.defineProperty(adapter, "observerHandler", {
+        value: handler,
+        writable: true,
+      });
+
+      const mirrorCtx = createContext();
+      mirrorCtx.put("mirror", true);
+      await adapter.updateObservers(
+        "table",
+        OperationKeys.CREATE,
+        "mirror-id",
+        mirrorCtx
+      );
+
+      const mirrorCollectionCtx = createContext();
+      mirrorCollectionCtx.put("mirrorCollection", "mirror-collection");
+      await adapter.updateObservers(
+        "table",
+        OperationKeys.UPDATE,
+        ["mirror-id-1", "mirror-id-2"],
+        mirrorCollectionCtx
+      );
+
+      expect(handler.updateObservers).not.toHaveBeenCalled();
+    });
+
+    it("still emits native events for non-mirror writes alongside mirror suppression", async () => {
+      const adapter = createAdapter();
+      const handler = { updateObservers: jest.fn() };
+      Object.defineProperty(adapter, "observerHandler", {
+        value: handler,
+        writable: true,
+      });
+      const ctx = createContext();
+
+      await adapter.updateObservers(
+        "table",
+        OperationKeys.CREATE,
+        "normal-id",
+        ctx
+      );
+
+      expect(handler.updateObservers).toHaveBeenCalledTimes(1);
+      expect(handler.updateObservers).toHaveBeenCalledWith(
+        "table",
+        OperationKeys.CREATE,
+        "normal-id",
+        "Org1MSP",
+        undefined,
+        ctx
+      );
     });
   });
 

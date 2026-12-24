@@ -1,476 +1,569 @@
 import { it } from "@decaf-ts/for-testing";
-/* eslint-disable @typescript-eslint/no-unused-vars */
-
-import { E2eConfig } from "./e2e.config";
-import {
-  Observer,
-  OrderDirection,
-  PersistenceKeys,
-  Repo,
-  Repository,
-} from "@decaf-ts/core";
-import { NotFoundError } from "@decaf-ts/db-decorators";
-import { Product } from "../../src/contract/models/Product";
-import { generateGtin } from "../../src/contract/models/gtin";
 import { Model } from "@decaf-ts/decorator-validation";
-import { Constructor } from "@decaf-ts/decoration";
-import { Logging, LogLevel, style } from "@decaf-ts/logging";
-import { CAConfig, PeerConfig } from "../../src/shared/index";
-import { FabricClientRepository } from "../../src/client/index";
-import { ensureInfrastructureBooted } from "../utils";
-import { execSync } from "child_process";
+import {
+  AuthorizationError,
+  Condition,
+  OrderDirection,
+  Paginator,
+} from "@decaf-ts/core";
+import {
+  ConflictError,
+  NotFoundError,
+  OperationKeys,
+} from "@decaf-ts/db-decorators";
+import { MigrationError } from "@decaf-ts/core/migrations";
+import { FabricClientRepository } from "../../src/client";
+import { Address } from "../../src/contract/Address";
+import { User } from "../../src/contract/User";
+import { Product } from "../../src/contract/models/Product";
 import { ProductStrength } from "../../src/contract/models/ProductStrength";
 import { Market } from "../../src/contract/models/Market";
+import { Batch } from "../../src/contract/models/Batch";
+import { Audit } from "../../src/contract/models/Audit";
+import { OtherProduct } from "../../src/contract/models/OtherProduct";
+import { OtherProductShared } from "../../src/contract/models/OtherProductShared";
+import { generateGtin, getBatch } from "../../src/contract/models/gtin";
+import {
+  createOrgAdapter,
+  HEAVY_TIMEOUTS,
+  repoFor,
+  uniqueId,
+} from "./fabric.helpers";
 
-Logging.setConfig({ level: LogLevel.debug });
+jest.setTimeout(300000);
 
-const { adapterFactory, logger, flavour } = E2eConfig;
-
-const Clazz = Product;
-
-const pk = Model.pk(Clazz);
-
-jest.setTimeout(50000);
-
-describe("e2e Repository test", () => {
-  let created: Product;
-
-  let adapter: Awaited<ReturnType<typeof adapterFactory>>;
-  let repo: Repo<Product>;
-  let observer: Observer;
-  let mock: jest.Func;
-
-  let contextFactoryMock: jest.SpyInstance;
-  let adapterContextFactory: any;
-  let bulk: Product[];
-
-  const contractName = "GlobalContract";
-
-  const caConfig: CAConfig = {
-    url: "https://localhost:7011",
-    tls: {
-      trustedRoots: ["./docker/docker-data/tls-ca-cert.pem"],
-      verify: true,
-    },
-    caName: "org-a",
-    caCert: "./docker/docker-data/admin/msp/signcerts",
-    caKey: "./docker/docker-data/admin/msp/keystore",
-  };
-
-  const peerConfig: PeerConfig = {
-    cryptoPath: "./docker/infrastructure/crypto-config",
-    keyCertOrDirectoryPath: "./docker/docker-data/admin/msp/keystore",
-    certCertOrDirectoryPath: "./docker/docker-data/admin/msp/signcerts",
-    tlsCert: "./docker/docker-data/tls-ca-cert.pem",
-    peerEndpoint: "localhost:7031",
-    peerHostAlias: "localhost",
-    chaincodeName: contractName,
-    ca: "org-a",
-    mspId: "Peer0OrgaMSP",
-    channel: "simple-channel",
-  };
-  //
-  // function MockCtxFactory(
-  //   op: string,
-  //   overrides: Partial<any>,
-  //   model: Constructor,
-  //   ...args: any[]
-  // ) {
-  //   const log = logger
-  //     .for(style("adapter context factory").green.bold)
-  //     .for(expect.getState().currentTestName);
-  //   try {
-  //     log.info(
-  //       `adapter context called with ${op}, ${JSON.stringify(overrides)}, ${model ? `name ${model.name}, ` : ""}${JSON.stringify(args)}`
-  //     );
-  //   } catch (e: unknown) {
-  //     log.warn(
-  //       `adapter context called with ${op}, ${model ? `name ${model.name}, ` : ""}, and not stringifyable args or overrides`
-  //     );
-  //   }
-  //   return adapterContextFactory(op, overrides, model, ...args);
-  // }
+describe("for-fabric E2E: repository APIs against real network (orgb)", () => {
+  let adapter: Awaited<ReturnType<typeof createOrgAdapter>>;
 
   beforeAll(async () => {
-    // Ensure Infrastructure is ready
-    await ensureInfrastructureBooted();
+    adapter = await createOrgAdapter("orgb");
+  });
 
-    // Copy client config to local directory for testing purposes
-    execSync(`docker cp org-a:/weaver/client/. docker/docker-data`, {
-      stdio: "inherit",
+  afterAll(async () => {
+    await adapter?.shutdown?.();
+  });
+
+  describe("Address: sequences, CRUD, bulk, errors", () => {
+    let addressRepo: FabricClientRepository<Address>;
+    let created: Address[];
+
+    beforeAll(() => {
+      addressRepo = repoFor(adapter, Address);
     });
 
-    adapter = await adapterFactory(peerConfig);
-    repo = Repository.forModel(Clazz);
-  });
+    it("creates with a generated numeric sequence id and reads it back", async () => {
+      const createdOne = await addressRepo
+        .override(HEAVY_TIMEOUTS)
+        .create(
+          new Address({
+            city: "Lisbon",
+            street: "Rua Augusta",
+            number: 1,
+          })
+        );
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-    jest.restoreAllMocks();
-    jest.resetAllMocks();
-    mock = jest.fn();
+      expect(createdOne).toBeInstanceOf(Address);
+      expect(typeof createdOne.id).toBe("number");
+      expect(Number.isFinite(createdOne.id)).toBe(true);
+      expect(createdOne.city).toBe("Lisbon");
+      expect(createdOne.msp).toBe("OrgbMSP");
 
-    observer = new (class implements Observer {
-      refresh(...args: any[]): Promise<void> {
-        return mock(...args);
-      }
-    })();
-    // repo.observe(observer);
-  });
+      const read = await addressRepo.read(createdOne.id);
+      expect(read).toBeInstanceOf(Address);
+      expect(read.id).toBe(createdOne.id);
+      expect(read.street).toBe("Rua Augusta");
 
-  afterEach(() => {
-    // repo.unObserve(observer);
-  });
+      const updated = await addressRepo.update(
+        new Address({ ...read, city: "Porto", number: 2 })
+      );
+      expect(updated.city).toBe("Porto");
+      expect(updated.number).toBe(2);
 
-  describe("Basic Crud", () => {
-    it("creates", async () => {
-      const id = generateGtin();
-      const model = new Product({
-        productCode: id,
-        inventedName: "test_name",
-        nameMedicinalProduct: "123456789",
-        strengths: [
-          {
-            productCode: id,
-            strength: "200mg",
-            substance: "Ibuprofen",
-          },
-          {
-            productCode: id,
-            strength: "400mg",
-            substance: "Ibuprofen",
-          },
-        ],
-        markets: [
-          {
-            productCode: id,
-            marketId: "BR",
-            nationalCode: "BR",
-            mahName: "ProPharma BR",
-          },
-          {
-            productCode: id,
-            marketId: "US",
-            nationalCode: "US",
-            mahName: "ProPharma US",
-          },
-        ],
+      const deleted = await addressRepo.delete(createdOne.id);
+      expect(deleted.id).toBe(createdOne.id);
+      await expect(addressRepo.read(createdOne.id)).rejects.toThrow(
+        NotFoundError
+      );
+    });
+
+    it("creates, reads, updates and deletes in bulk", async () => {
+      const models = Array.from({ length: 5 }, (_, i) => {
+        const city = i === 0 ? "GroupCity" : `BulkCity${i}`;
+        return new Address({
+          city,
+          street: `Street ${i}`,
+          number: 100 + i,
+        });
       });
 
-      created = await repo.create(model);
+      created = await addressRepo
+        .override(HEAVY_TIMEOUTS)
+        .createAll(models);
+      expect(created).toHaveLength(5);
+      expect(created.every((c) => c instanceof Address)).toBe(true);
+      const ids = created.map((c) => c.id);
+      expect(new Set(ids).size).toBe(5);
 
-      expect(created).toBeDefined();
-      expect(created.hasErrors()).toBeUndefined();
-      expect(created.markets.length).toEqual(2);
-      expect(created.strengths.length).toEqual(2);
-      expect(created.version).toEqual(1);
-
-      const marketRepo = Repository.forModel(Market);
-      const strengthsRepo = Repository.forModel(ProductStrength);
-
-      const strengths = await strengthsRepo.readAll(
-        created.strengths as unknown as string[]
-      );
-      const markets = await marketRepo.readAll(
-        created.markets as unknown as string[]
+      const read = await addressRepo.readAll(ids);
+      expect(read).toHaveLength(5);
+      expect(read.map((r) => r.street).sort()).toEqual(
+        models.map((m) => m.street).sort()
       );
 
-      expect(strengths.every((s) => s.version === 1)).toBe(true);
-      expect(markets.every((m) => m.version === 1)).toBe(true);
-    });
+      const updated = await addressRepo
+        .override(HEAVY_TIMEOUTS)
+        .updateAll(
+          created.map((c) => new Address({ ...c, city: "UpdatedCity" }))
+        );
+      expect(updated.every((u) => u.city === "UpdatedCity")).toBe(true);
 
-    it("reads", async () => {
-      const read = await repo.read(created.productCode);
+      const deleted = await addressRepo
+        .override(HEAVY_TIMEOUTS)
+        .deleteAll(ids);
+      expect(deleted).toHaveLength(5);
 
-      expect(read).toBeDefined();
-      expect(read.equals(created)).toEqual(true); // same model
-      expect(read === created).toEqual(false); // different instances;
-
-      const marketRepo = Repository.forModel(Market);
-      const strengthsRepo = Repository.forModel(ProductStrength);
-
-      const strengths = await strengthsRepo.readAll(
-        read.strengths as unknown as string[]
-      );
-      const markets = await marketRepo.readAll(
-        read.markets as unknown as string[]
-      );
-
-      expect(strengths.every((s) => s.version === 1)).toBe(true);
-      expect(markets.every((m) => m.version === 1)).toBe(true);
-    });
-
-    it("updates", async () => {
-      const toUpdate = new Product(
-        Object.assign({}, created, {
-          inventedName: "new_test_name",
-        })
-      );
-
-      const updated = await repo.update(toUpdate);
-
-      expect(updated).toBeDefined();
-      expect(updated.equals(created)).toEqual(false);
-      expect(
-        updated.equals(
-          created,
-          "updatedAt",
-          "inventedName",
-          "updatedBy",
-          "version"
-        )
-      ).toEqual(true); // minus the expected changes
-
-      const marketRepo = Repository.forModel(Market);
-      const strengthsRepo = Repository.forModel(ProductStrength);
-
-      const strengths = await strengthsRepo.readAll(
-        updated.strengths as unknown as string[]
-      );
-      const markets = await marketRepo.readAll(
-        updated.markets as unknown as string[]
-      );
-
-      expect(strengths.every((s) => s.version === 1)).toBe(true);
-      expect(markets.every((m) => m.version === 1)).toBe(true);
-    });
-
-    it("deletes", async () => {
-      const deleted = await repo.delete(created.productCode as string);
-
-      expect(deleted).toBeDefined();
-      expect(deleted.productCode).toEqual(created.productCode); // same model
-      await expect(repo.read(created.productCode as string)).rejects.toThrow(
-        NotFoundError
-      );
-
-      const strengthRepo = Repository.forModel(ProductStrength);
-      await expect(
-        strengthRepo.read(deleted.strengths[0] as unknown as string)
-      ).rejects.toThrow(NotFoundError);
-      await expect(
-        strengthRepo.read(deleted.strengths[1] as unknown as string)
-      ).rejects.toThrow(NotFoundError);
-
-      const marketRepo = Repository.forModel(Market);
-      await expect(marketRepo.read(deleted.markets[0] as any)).rejects.toThrow(
-        NotFoundError
-      );
-      await expect(marketRepo.read(deleted.markets[1] as any)).rejects.toThrow(
-        NotFoundError
-      );
+      for (const id of ids) {
+        await expect(addressRepo.read(id)).rejects.toThrow(NotFoundError);
+      }
     });
   });
 
-  describe("Bulk Crud", () => {
-    it("Creates in bulk", async () => {
-      const models = new Array(10).fill(0).map(() => {
-        const id = generateGtin();
-        return new Product({
-          productCode: id,
-          inventedName: "test_name",
-          nameMedicinalProduct: "123456789",
+  describe("User and sequences", () => {
+    it("creates and reads a User with generated numeric id", async () => {
+      const repo = repoFor(adapter, User);
+      const created = await repo.override(HEAVY_TIMEOUTS).create(
+        new User({ name: uniqueId("user") })
+      );
+      expect(created).toBeInstanceOf(User);
+      expect(typeof created.id).toBe("number");
+      const read = await repo.read(created.id);
+      expect(read.name).toBe(created.name);
+      await repo.delete(created.id);
+      await expect(repo.read(created.id)).rejects.toThrow(NotFoundError);
+    });
+  });
+
+  describe("Product: relations cascade, audit, errors", () => {
+    it("creates a Product with strengths and markets and removes them on delete", async () => {
+      const repo = repoFor(adapter, Product);
+      const productCode = generateGtin();
+      const created = await repo.override(HEAVY_TIMEOUTS).create(
+        new Product({
+          productCode,
+          inventedName: "E2E Product",
+          nameMedicinalProduct: "E2E Product 100mg",
           strengths: [
-            {
-              productCode: id,
-              strength: "200mg",
-              substance: "Ibuprofen",
-            },
-            {
-              productCode: id,
-              strength: "400mg",
-              substance: "Ibuprofen",
-            },
+            { productCode, strength: "100mg", substance: "Ibuprofen" },
+            { productCode, strength: "200mg", substance: "Ibuprofen" },
           ],
           markets: [
             {
-              productCode: id,
-              marketId: "BR",
-              nationalCode: "BR",
-              mahName: "ProPharma BR",
-            },
-            {
-              productCode: id,
-              marketId: "US",
-              nationalCode: "US",
-              mahName: "ProPharma US",
+              productCode,
+              marketId: "PT",
+              nationalCode: "PT",
+              mahName: "E2E MAH PT",
             },
           ],
-        });
-      });
-      bulk = await repo.createAll(models);
-      expect(bulk).toBeDefined();
-      expect(Array.isArray(bulk)).toEqual(true);
-      expect(bulk.every((el) => el instanceof Product)).toEqual(true);
-      expect(bulk.every((el) => !el.hasErrors())).toEqual(true);
-
-      const marketRepo = Repository.forModel(Market);
-      const strengthsRepo = Repository.forModel(ProductStrength);
-
-      for (const created of bulk) {
-        const strengths = await strengthsRepo.readAll(
-          created.strengths as unknown as string[]
-        );
-        const markets = await marketRepo.readAll(
-          created.markets as unknown as string[]
-        );
-
-        expect(strengths.every((s) => s.version === 1)).toBe(true);
-        expect(markets.every((m) => m.version === 1)).toBe(true);
-      }
-    });
-
-    it("Reads in Bulk", async () => {
-      const repo: FabricClientRepository<Product> = Repository.forModel<
-        Product,
-        FabricClientRepository<Product>
-      >(Product);
-      const ids = bulk.map((c) => c[pk]) as number[];
-      const read = await repo.readAll(ids);
-      expect(read).toBeDefined();
-      expect(Array.isArray(read)).toEqual(true);
-      expect(read.every((el) => el instanceof Product)).toEqual(true);
-      expect(read.every((el) => !el.hasErrors())).toEqual(true);
-      expect(
-        read.every((el, i) => {
-          const equals = el.equals(bulk[i]);
-          if (!equals)
-            console.log(
-              `element ${i} is different ${JSON.stringify(el.compare(bulk[i]))}`
-            );
-          return equals;
         })
-      ).toEqual(true);
-      expect(read.every((el) => !!(el as any)[PersistenceKeys.METADATA]));
+      );
 
-      const marketRepo = Repository.forModel(Market);
-      const strengthsRepo = Repository.forModel(ProductStrength);
+      expect(created.productCode).toBe(productCode);
+      expect(created.version).toBe(1);
+      expect((created.strengths || []).length).toBe(2);
+      expect((created.markets || []).length).toBe(1);
 
-      for (const r of read) {
-        const strengths = await strengthsRepo.readAll(
-          r.strengths as unknown as string[]
-        );
-        const markets = await marketRepo.readAll(
-          r.markets as unknown as string[]
-        );
+      const read = await repo.read(productCode);
+      expect(read.inventedName).toBe("E2E Product");
+      expect((read.strengths || []).length).toBe(2);
+      expect((read.markets || []).length).toBe(1);
 
-        expect(strengths.every((s) => s.version === 1)).toBe(true);
-        expect(markets.every((m) => m.version === 1)).toBe(true);
+      // Audit entry created by @audit
+      const auditRepo = repoFor(adapter, Audit);
+      const auditAll = await auditRepo
+        .select()
+        .where(Condition.attribute<Audit>("model").eq(Model.tableName(Product)))
+        .execute();
+      const audits = auditAll.filter((a) => a.action === OperationKeys.CREATE);
+      expect(
+        audits.some(
+          (a) => a.diffs && JSON.stringify(a.diffs).includes(productCode)
+        )
+      ).toBe(true);
+
+      // Duplicate create surfaces ConflictError
+      await expect(
+        repo.override(HEAVY_TIMEOUTS).create(
+          new Product({
+            productCode,
+            inventedName: "Dup",
+            nameMedicinalProduct: "Dup",
+          })
+        )
+      ).rejects.toThrow(ConflictError);
+
+      // Update increments version
+      const updated = await repo.override(HEAVY_TIMEOUTS).update(
+        new Product({ ...read, inventedName: "E2E Product Updated" })
+      );
+      expect(updated.inventedName).toBe("E2E Product Updated");
+      expect(updated.version).toBe(2);
+
+      // Cascade delete removes product, strengths and markets
+      const strengthRepo = repoFor(adapter, ProductStrength);
+      const marketRepo = repoFor(adapter, Market);
+      const strengthIds = (updated.strengths || []).map((s: any) =>
+        typeof s === "string" ? s : s.id
+      );
+      const marketIds = (updated.markets || []).map((m: any) =>
+        typeof m === "string" ? m : m.id
+      );
+
+      await repo.override(HEAVY_TIMEOUTS).delete(productCode);
+      await expect(repo.read(productCode)).rejects.toThrow(NotFoundError);
+
+      for (const id of strengthIds) {
+        await expect(strengthRepo.read(id)).rejects.toThrow(NotFoundError);
+      }
+      for (const id of marketIds) {
+        await expect(marketRepo.read(id)).rejects.toThrow(NotFoundError);
       }
     });
+  });
 
-    let updated: Product[];
+  describe("Batch: audit and blocked delete", () => {
+    it("creates, updates and audits a Batch, and rejects DELETE", async () => {
+      const repo = repoFor(adapter, Batch);
+      const productCode = generateGtin();
+      const batchNumber = getBatch();
+      const id = `${productCode}:${batchNumber}`;
 
-    it("Updates in Bulk", async () => {
-      const repo: FabricClientRepository<Product> = Repository.forModel<
-        Product,
-        FabricClientRepository<Product>
-      >(Product);
-      const toUpdate = bulk.map((c, i) => {
-        return new Product({
-          productCode: c.productCode,
-          inventedName: "inventedName_" + i,
+      const created = await repo.override(HEAVY_TIMEOUTS).create(
+        new Batch({
+          productCode,
+          batchNumber,
+          expiryDate: new Date("2030-01-01T00:00:00.000Z"),
+          manufacturerName: "E2E Manufacturer",
+        })
+      );
+      expect(created.id).toBe(id);
+      expect(created.manufacturerName).toBe("E2E Manufacturer");
+
+      const read = await repo.read(id);
+      expect(read.id).toBe(id);
+
+      const updated = await repo.override(HEAVY_TIMEOUTS).update(
+        new Batch({ ...read, batchRecall: true })
+      );
+      expect(updated.batchRecall).toBe(true);
+
+      const auditRepo = repoFor(adapter, Audit);
+      const audits = await auditRepo
+        .select()
+        .where(Condition.attribute<Audit>("model").eq(Model.tableName(Batch)))
+        .execute();
+      expect(audits.length).toBeGreaterThanOrEqual(1);
+
+      // Batch blocks DELETE
+      await expect(
+        repo.override(HEAVY_TIMEOUTS).delete(id)
+      ).rejects.toThrow();
+      // still present
+      const stillThere = await repo.read(id);
+      expect(stillThere.id).toBe(id);
+    });
+
+    it("rejects read of missing record with NotFoundError", async () => {
+      const repo = repoFor(adapter, Batch);
+      await expect(repo.read("000:missing")).rejects.toThrow(NotFoundError);
+    });
+  });
+
+  describe("Query, statements, pagination and aggregates (OtherProduct)", () => {
+    const ids: string[] = [];
+    const runTag = uniqueId("q").replace(/[^a-zA-Z0-9]/g, "");
+
+    beforeAll(async () => {
+      const repo = repoFor(adapter, OtherProduct);
+      const models = Array.from({ length: 8 }, (_, i) => {
+        const code = generateGtin();
+        ids.push(code);
+        return new OtherProduct({
+          productCode: code,
+          inventedName: `query-name-${runTag}-${i}`,
+          nameMedicinalProduct: `query-med-${runTag}-${i % 2}`,
+          productRecall: i % 3 === 0,
+          internalMaterialCode: i < 4 ? `IMC-${runTag}-${i}` : undefined,
         });
       });
-      updated = await repo.updateAll(toUpdate);
-      expect(updated).toBeDefined();
-      expect(Array.isArray(updated)).toEqual(true);
-      expect(updated.every((el) => el instanceof Product)).toEqual(true);
-      expect(updated.every((el) => !el.hasErrors())).toEqual(true);
-      expect(updated.every((el, i) => el.equals(bulk[i]))).toEqual(false);
-      expect(
-        updated.every((el, i) =>
-          el.equals(bulk[i], "inventedName", "updatedAt", "version")
+      await repo.override(HEAVY_TIMEOUTS).createAll(models);
+    });
+
+    it("supports listBy, findBy, findOneBy, paginateBy and sort order", async () => {
+      const repo = repoFor(adapter, OtherProduct);
+
+      const asc = await repo.override(HEAVY_TIMEOUTS).listBy(
+        "inventedName",
+        OrderDirection.ASC
+      );
+      expect(asc.length).toBeGreaterThanOrEqual(8);
+      const ascNames = asc.map((p) => p.inventedName);
+      expect(ascNames).toEqual([...ascNames].sort());
+
+      const desc = await repo.override(HEAVY_TIMEOUTS).listBy(
+        "inventedName",
+        OrderDirection.DSC
+      );
+      const descNames = desc.map((p) => p.inventedName);
+      expect(descNames).toEqual([...descNames].sort().reverse());
+
+      const found = await repo.findBy("inventedName", `query-name-${runTag}-3`);
+      expect(found.length).toBe(1);
+      expect(found[0].productCode).toBe(ids[3]);
+
+      const foundOne = await repo.findOneBy("inventedName", `query-name-${runTag}-4`);
+      expect(foundOne.productCode).toBe(ids[4]);
+
+      const page = await repo.override(HEAVY_TIMEOUTS).paginateBy(
+        "inventedName",
+        OrderDirection.ASC,
+        { offset: 1, limit: 3 }
+      );
+      expect(FabricClientRepository.name).toBeDefined();
+      expect(page).toBeDefined();
+      expect(Array.isArray(page.data)).toBe(true);
+      expect(page.data.length).toBe(3);
+      expect(page.current).toBe(1);
+      expect(typeof page.bookmark).toBe("string");
+    });
+
+    it("supports where filters, select and paginator navigation", async () => {
+      const repo = repoFor(adapter, OtherProduct);
+
+      const filtered = await repo
+        .override(HEAVY_TIMEOUTS)
+        .select()
+        .where(Condition.attribute<OtherProduct>("inventedName").eq(`query-name-${runTag}-5`))
+        .execute();
+      expect(filtered.length).toBe(1);
+      expect(filtered[0].productCode).toBe(ids[5]);
+
+      const ordered = await repo
+        .select()
+        .where(
+          Condition.attribute<OtherProduct>("nameMedicinalProduct").eq(
+            `query-med-${runTag}-1`
+          )
         )
-      ).toEqual(true);
+        .orderBy("inventedName", OrderDirection.ASC)
+        .execute();
+      expect(ordered.length).toBeGreaterThanOrEqual(4);
+      expect(ordered.every((o) => o.nameMedicinalProduct === `query-med-${runTag}-1`)).toBe(
+        true
+      );
+      expect(ordered.length).toBeGreaterThanOrEqual(4);
 
-      const marketRepo = Repository.forModel(Market);
-      const strengthsRepo = Repository.forModel(ProductStrength);
+      const paginator = await repo
+        .override(HEAVY_TIMEOUTS)
+        .select()
+        .orderBy("inventedName", OrderDirection.ASC)
+        .paginate(3);
+      expect(paginator).toBeInstanceOf(Paginator);
+      const page1 = await paginator.page(1);
+      expect(Array.isArray(page1)).toBe(true);
+      expect(page1.length).toBe(3);
+      expect(paginator.current).toBe(1);
+      const page2 = await paginator.next();
+      expect(page2.length).toBe(3);
+      expect(paginator.current).toBe(2);
+      const back = await paginator.previous();
+      expect(back.length).toBe(3);
+      expect(paginator.current).toBe(1);
+      expect(page2[0].productCode).not.toBe(page1[0].productCode);
+    });
 
-      for (const created of updated) {
-        const strengths = await strengthsRepo.readAll(
-          created.strengths as unknown as string[]
+    it("supports exists, existsOf and existsNotOf", async () => {
+      const repo = repoFor(adapter, OtherProduct);
+      const exists = await repo.existsOf("inventedName");
+      expect(exists).toBe(true);
+      const notExists = await repo.existsNotOf("inventedName");
+      expect(notExists).toBe(false);
+      const list = await repo.listByExists("internalMaterialCode");
+      expect(list.length).toBeGreaterThanOrEqual(4);
+    });
+
+    it("supports raw statements through repository.statement", async () => {
+      const repo = repoFor(adapter, OtherProduct);
+      const found = await repo.override(HEAVY_TIMEOUTS).statement(
+        "findBy",
+        "inventedName",
+        `query-name-${runTag}-6`
+      );
+      expect(Array.isArray(found)).toBe(true);
+      expect(found.length).toBe(1);
+      expect(found[0].productCode).toBe(ids[6]);
+
+    });
+
+    it("supports aggregates on indexed fields (OtherProductShared)", async () => {
+      const repo = repoFor(adapter, OtherProductShared);
+      const aggTag = uniqueId("agg").replace(/[^a-zA-Z0-9]/g, "");
+      const created = await repo.override(HEAVY_TIMEOUTS).createAll(
+        Array.from({ length: 4 }, (_, i) => {
+          const code = generateGtin();
+          return new OtherProductShared({
+            productCode: code,
+            inventedName: `agg-name-${aggTag}-${i}`,
+            nameMedicinalProduct: `agg-med-${aggTag}-${i % 2}`,
+          });
+        })
+      );
+      const codes = created.map((c) => c.productCode);
+
+      const count = await repo.override(HEAVY_TIMEOUTS).countOf();
+      expect(count).toBeGreaterThanOrEqual(4);
+
+      const foundByDefaultQuery = await repo
+        .override(HEAVY_TIMEOUTS)
+        .find(`agg-name-${aggTag}-1`, OrderDirection.ASC);
+      expect(foundByDefaultQuery.some((p) => p.productCode === codes[1])).toBe(
+        true
+      );
+
+      const defaultPage = await repo.override(HEAVY_TIMEOUTS).page(
+        "agg-name",
+        OrderDirection.ASC,
+        { offset: 1, limit: 2 }
+      );
+      expect(Array.isArray(defaultPage.data)).toBe(true);
+      expect(defaultPage.data.length).toBe(2);
+
+      const distinct = await repo
+        .override(HEAVY_TIMEOUTS)
+        .distinctOf("nameMedicinalProduct");
+      expect(distinct).toEqual(
+        expect.arrayContaining([
+          `agg-med-${aggTag}-0`,
+          `agg-med-${aggTag}-1`,
+        ])
+      );
+
+      const maxCounter = await repo
+        .override(HEAVY_TIMEOUTS)
+        .maxOf("counter");
+      expect(Number(maxCounter)).toBeGreaterThanOrEqual(1);
+      const minCounter = await repo
+        .override(HEAVY_TIMEOUTS)
+        .minOf("counter");
+      expect(Number(minCounter)).toBeGreaterThanOrEqual(1);
+      const avgCounter = await repo
+        .override(HEAVY_TIMEOUTS)
+        .avgOf("counter");
+      expect(Number(avgCounter)).toBeGreaterThanOrEqual(1);
+      const sumCounter = await repo
+        .override(HEAVY_TIMEOUTS)
+        .sumOf("counter");
+      expect(Number(sumCounter)).toBeGreaterThanOrEqual(4);
+
+      const grouped = await repo
+        .override(HEAVY_TIMEOUTS)
+        .groupOf("nameMedicinalProduct");
+      expect(Object.keys(grouped)).toEqual(
+        expect.arrayContaining([
+          `agg-med-${aggTag}-0`,
+          `agg-med-${aggTag}-1`,
+        ])
+      );
+
+      await repo.override(HEAVY_TIMEOUTS).deleteAll(codes);
+    });
+  });
+
+  describe("Observers and observables", () => {
+    it("notifies registered observers on create/update/delete", async () => {
+      const repo = repoFor(adapter, Address);
+      const refresh = jest.fn().mockResolvedValue(undefined);
+      const observer = { refresh };
+      adapter.observe(observer);
+      for (let i = 0; i < 60; i++) {
+        if ((adapter as any).dispatch?.initialized) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      try {
+        const created = await repo.override(HEAVY_TIMEOUTS).create(
+          new Address({
+            city: "ObserverCity",
+            street: "Observer Street",
+            number: 42,
+          })
         );
-        const markets = await marketRepo.readAll(
-          created.markets as unknown as string[]
-        );
+        await new Promise((r) => setTimeout(r, 300));
+        expect(refresh).toHaveBeenCalled();
+        const createCalls = refresh.mock.calls.length;
+        const calls = refresh.mock.calls;
+        expect(
+          calls.some((c) => JSON.stringify(c).includes(String(created.id)) || c[2] === created.id)
+        ).toBe(true);
 
-        expect(strengths.every((s) => s.version === 1)).toBe(true);
-        expect(markets.every((m) => m.version === 1)).toBe(true);
+        const updated = await repo.update(
+          new Address({ ...created, city: "ObserverCity2" })
+        );
+        for (let i = 0; i < 60; i++) {
+          if (refresh.mock.calls.length > createCalls) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        expect(refresh.mock.calls.length).toBeGreaterThan(createCalls);
+
+        const updateCalls = refresh.mock.calls.length;
+        await repo.delete(updated.id);
+        for (let i = 0; i < 60; i++) {
+          if (refresh.mock.calls.length > updateCalls) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        expect(refresh.mock.calls.length).toBeGreaterThan(updateCalls);
+      } finally {
+        adapter.unObserve(observer);
       }
     });
+  });
 
-    it("lists", async () => {
-      const repo: FabricClientRepository<Product> = Repository.forModel<
-        Product,
-        FabricClientRepository<Product>
-      >(Product);
-
-      const list = await repo.listBy("inventedName", OrderDirection.ASC);
-      expect(list).toBeDefined();
-      // expect(list.every((el) => el instanceof Product)).toEqual(true);
+  describe("Timeout overrides, healthcheck and migrations", () => {
+    it("honours repository timeout overrides on a real transaction", async () => {
+      const repo = repoFor(adapter, Address);
+      const fast = await repo
+        .override({ evaluateTimeout: 30, endorseTimeout: 60, submitTimeout: 30, commitTimeout: 120 })
+        .create(
+          new Address({
+            city: "TimeoutCity",
+            street: "Timeout Street",
+            number: 7,
+          })
+        );
+      expect(fast.id).toBeDefined();
+      await repo.delete(fast.id);
     });
 
-    it("Paginates", async () => {
-      const repo: FabricClientRepository<Product> = Repository.forModel<
-        Product,
-        FabricClientRepository<Product>
-      >(Product);
-      const paginator = await repo.select().paginate(5);
-      expect(paginator).toBeDefined();
-      expect(paginator["_bookmark"]).toBeUndefined();
-      const page1 = await paginator.page(1);
-      expect(paginator.count).toBeGreaterThan(9);
-      expect(page1).toBeDefined();
-      expect(paginator["_bookmark"]).toBeDefined();
-      // expect(
-      //   page1.every((el, i) => el.equals([...updated].reverse()[i]))
-      // ).toEqual(true);
-
-      const page2 = await paginator.next();
-      // expect(paginator.count).toBeGreaterThan(9);
-      expect(page2).toBeDefined();
-      expect(paginator["_bookmark"]).toBeDefined();
-      // expect(
-      //   page2.every((el, i) => el.equals([...updated].reverse()[i + 5]))
-      // ).toEqual(true);
+    it("reports healthcheck through the contract", async () => {
+      const repo = repoFor(adapter, Address);
+      const ctx = await adapter.context(OperationKeys.READ, {}, Address);
+      const result = await repo.healthcheck(ctx);
+      expect(result).toBeDefined();
+      expect(typeof result).toBe("object");
+      expect(Object.keys(result).length).toBeGreaterThan(0);
     });
 
-    it("Deletes in Bulk", async () => {
-      const repo: FabricClientRepository<Product> = Repository.forModel<
-        Product,
-        FabricClientRepository<Product>
-      >(Product);
-      const ids = bulk.map((c) => c[pk]);
-      const deleted = await repo.deleteAll(ids as any[]);
-      expect(deleted).toBeDefined();
-      expect(Array.isArray(deleted)).toEqual(true);
-      expect(deleted.every((el) => el instanceof Product)).toEqual(true);
-      expect(deleted.every((el) => !el.hasErrors())).toEqual(true);
-      expect(deleted.every((el, i) => el.equals(updated[i]))).toEqual(true);
-      //
-      // const strengthRepo = Repository.forModel(ProductStrength);
-      //
-      // const marketRepo = Repository.forModel(Market);
-      //
-      // for (const p of deleted) {
-      //   await expect(repo.read(p[Model.pk(Clazz) as any])).rejects.toThrow(
-      //     NotFoundError
-      //   );
-      //   await expect(strengthRepo.read(p.strengths[0].id)).rejects.toThrow(
-      //     NotFoundError
-      //   );
-      //   await expect(strengthRepo.read(p.strengths[1].id)).rejects.toThrow(
-      //     NotFoundError
-      //   );
-      //
-      //   await expect(
-      //     marketRepo.read(p.markets[0] as any)
-      //   ).resolves.toBeInstanceOf(Market);
-      //   await expect(
-      //     marketRepo.read(p.markets[1] as any)
-      //   ).resolves.toBeInstanceOf(Market);
-      // }
+    it("runs the registered migration and rejects unknown references", async () => {
+      const ctx = await adapter.context(
+        OperationKeys.UPDATE,
+        {},
+        OtherProduct
+      );
+      await expect(
+        adapter.migrate("for-fabric-e2e-1.0.0", ctx)
+      ).resolves.toBeDefined();
+
+      await expect(
+        adapter.migrate("does-not-exist-9.9.9", ctx)
+      ).rejects.toThrow(MigrationError);
     });
   });
 });

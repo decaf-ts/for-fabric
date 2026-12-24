@@ -7,8 +7,9 @@ import {
   FabricEnrollmentService,
   PeerConfig,
 } from "../../../src";
-import { Repository } from "@decaf-ts/core";
+import { Adapter, Repository } from "@decaf-ts/core";
 import { OtherProduct } from "../../../src/contract/trackedModels/OtherProduct";
+import { ensureLocalPortForwards } from "../docker-host";
 
 jest.setTimeout(3000000);
 
@@ -27,18 +28,24 @@ describe("Client operations against deployed infrastructure (orgb)", () => {
   let caConfig: CAConfig;
   let peerConfig: PeerConfig;
   let repository: Repository<OtherProduct, any>;
+  let adapter: FabricClientAdapter;
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    await ensureLocalPortForwards([7210, 7250]);
     // Copy orgb crypto material (orgb.admin CA enrollment + orgb TLS CA chain)
-    execSync("mkdir -p docker/docker-data", { stdio: "inherit" });
-    execSync("docker cp orgb-ca:/etc/hyperledger/client ./docker/docker-data", {
+    // into an isolated folder so orga crypto material copied by the parent
+    // full deployment cannot leak into the orgb keystore.
+    const dataDir = path.resolve(__dirname, "../../docker/docker-data/orgb-client");
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    execSync(`docker cp orgb-ca:/etc/hyperledger/client/. ${dataDir}`, {
       stdio: "inherit",
     });
 
     // orgb's TLS CA is an intermediate signed by an external PKI root, so the
     // full chain (orgb-tls intermediate + ext root) is required to validate
     // both the orgb CA server TLS certificate and the orgb peer TLS certificate
-    const tlsMspDir = "./docker/docker-data/client/admin/tls/msp";
+    const tlsMspDir = path.join(dataDir, "admin/tls/msp");
     const chain = ["tlsintermediatecerts", "tlscacerts"]
       .flatMap((dir) =>
         fs
@@ -46,7 +53,7 @@ describe("Client operations against deployed infrastructure (orgb)", () => {
           .map((f) => fs.readFileSync(path.join(tlsMspDir, dir, f)))
       )
       .join("\n");
-    const tlsChainFile = "docker/docker-data/orgb-tls-chain.pem";
+    const tlsChainFile = path.join(dataDir, "tls-chain.pem");
     fs.writeFileSync(tlsChainFile, chain);
 
     caConfig = {
@@ -57,12 +64,12 @@ describe("Client operations against deployed infrastructure (orgb)", () => {
       },
       caName: "orgb-ca",
       // registrar is the CA bootstrap identity (orgb.ca)
-      caCert: "./docker/docker-data/client/client/msp/signcerts",
-      caKey: "./docker/docker-data/client/client/msp/keystore",
+      caCert: path.join(dataDir, "client/msp/signcerts"),
+      caKey: path.join(dataDir, "client/msp/keystore"),
     };
 
     peerConfig = {
-      cryptoPath: "./docker/docker-data/client",
+      cryptoPath: dataDir,
       keyCertOrDirectoryPath: "",
       certCertOrDirectoryPath: "",
       tlsCert: fs.readFileSync(tlsChainFile),
@@ -74,12 +81,17 @@ describe("Client operations against deployed infrastructure (orgb)", () => {
       channel: "simple-channel",
     };
 
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const adapter = new FabricClientAdapter({
+    adapter = new FabricClientAdapter({
       ...peerConfig,
     });
+    await adapter.initialize();
+    Adapter.setCurrent(adapter.alias);
 
     repository = Repository.forModel(OtherProduct);
+  });
+
+  afterAll(async () => {
+    await adapter?.shutdown?.();
   });
 
   let client: {

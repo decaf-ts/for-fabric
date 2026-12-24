@@ -1,7 +1,11 @@
 import { it } from "@decaf-ts/for-testing";
 import "../../src/shared/overrides";
 import { Model, ModelArg } from "@decaf-ts/decorator-validation";
-import { NotFoundError, OperationKeys } from "@decaf-ts/db-decorators";
+import {
+  ForbiddenError,
+  NotFoundError,
+  OperationKeys,
+} from "@decaf-ts/db-decorators";
 import { Metadata } from "@decaf-ts/decoration";
 import { getMockCtx, getStubMock } from "./ContextMock";
 import { OtherProductSharedContract } from "../../src/contract/OtherProductSharedContract";
@@ -1374,21 +1378,16 @@ describe("OtherProductShared contract version flow with relations", () => {
       created = read;
     });
 
-    it("deletes the shared data", async () => {
-      const deleted = Model.deserialize(
-        await batchContract.delete(ctx as any, created.id)
-      ) as OtherBatchShared;
-
-      stub.commit();
-      expect(deleted.hasErrors()).toBeUndefined();
-
-      const k = stub.createCompositeKey("other_batch_shared", [
-        `${productCode}:${created.id}`,
-      ]);
-      await expect(stub.getState(k)).rejects.toThrow(NotFoundError);
+    it("rejects delete of shared data because delete is blocked", async () => {
       await expect(
-        stub.getPrivateData("decaf-namespaceAeon", k)
-      ).rejects.toThrow(NotFoundError);
+        batchContract.delete(ctx as any, created.id)
+      ).rejects.toThrow(ForbiddenError);
+
+      const stillRead = Model.deserialize(
+        await batchContract.read(ctx as any, created.id)
+      ) as OtherBatchShared;
+      expect(stillRead.hasErrors()).toBeUndefined();
+      expect(stillRead.id).toBe(created.id);
     });
   });
 
@@ -1578,7 +1577,7 @@ describe("OtherProductShared contract version flow with relations", () => {
       expect(page).toBeDefined();
 
       const fourthParsedPage = Paginator.deserialize(page);
-      expect(fourthParsedPage.data.length).toEqual(1);
+      expect(fourthParsedPage.data.length).toEqual(2);
       expect(fourthParsedPage.current).toEqual(4);
       expect(fourthParsedPage.bookmark).toBeFalsy();
 
@@ -1642,26 +1641,17 @@ describe("OtherProductShared contract version flow with relations", () => {
       expect(matching).toHaveLength(batchBulk.length);
     });
 
-    it("Deletes in Bulk", async () => {
+    it("rejects bulk delete because delete is blocked", async () => {
       const pk = Model.pk(OtherBatchShared);
       const ids = batchBulk.map((c) => c[pk]) as number[];
 
-      const deleted: OtherBatchShared[] = JSON.parse(
-        await batchContract.deleteAll(ctx as any, JSON.stringify(ids))
-      ).map((r: any) => Model.deserialize(r));
+      await expect(
+        batchContract.deleteAll(ctx as any, JSON.stringify(ids))
+      ).rejects.toThrow(ForbiddenError);
 
-      stub.commit();
-
-      let count = 0;
-      for (const b of deleted) {
-        expect(b.hasErrors()).toBeDefined();
-        const k = stub.createCompositeKey("other_batch_shared", [
-          ids[count++].toString(),
-        ]);
-        await expect(stub.getState(k)).rejects.toThrow(NotFoundError);
-        await expect(
-          stub.getPrivateData("decaf-namespaceAeon", k)
-        ).rejects.toThrow(NotFoundError);
+      for (const b of batchBulk) {
+        const stillLoaded = await loadSharedBatch(b.productCode, b.batchNumber);
+        expect(stillLoaded.hasErrors()).toBeUndefined();
       }
     });
   });

@@ -40,38 +40,44 @@ If this is the first time you are running this command, it will also (according 
 
 ### Scripts
 
-The following npm scripts are available for development:
+The following npm scripts are available for development (`package.json` is authoritative; `for-fabric/AGENTS.md` summarizes the current set):
 
-- `do-install` - sets a `TOKEN` environment variable to the contents of `.token` and runs npm install (useful when you
-  have private dependencies);
-- `update-scripts`: will pull the GitHub actions, templates, and style configs from the [for-fabric](https://github.com/decaf-ts/for-fabric) repository, overwriting the existing.
-- `on-first-run`: will run the initial setup script,
-- `set-git-auth` - change git config to include the token (no longer requires manual auth);
-- `postinstall` - will run only on the first installation to trigger the dep update. Will self-delete;
-- `flash-forward` - updates all dependencies. Take care, This may not be desirable is some cases;
-- `reset` - updates all dependencies. Take care, This may not be desirable is some cases;
-- `build` - builds the code (via gulp `gulpfile.js`) in development mode (generates `lib` and `dist` folder);
-- `build:prod` - builds the code (via gulp `gulpfile.js`) in production mode (generates `lib` and `dist` folder);
-- `test` - default project test script, defaults to `test:unit`;
-- `test:unit` - runs unit tests;
-- `test:integration` - runs it tests;
-- `test:all` - runs all tests;
-- `test:circular` - tests for circular dependencies;
-- `coverage` - runs all tests, calculates coverage (html/csv), generates a test report (HTML and junit) and generates badges for readme;
-- `prepare-pr`: same as prepare-release,
-- `lint` - runs es lint on the code folder;
-- `lint-fix` - tries to auto-fix the code folder;
-- `prepare-release` - defines the commands to run prior to a new tag (defaults to linting, building production code,
-  running tests and documentation generation);
-- `release` - triggers a new tag being pushed to master (via `./bin/tag_release.sh`);
-- `clean-publish` - cleans the package.json for publishing;
-- `drawings` - compiles all DrawIO `*.drawio` files in the `workdocs/drawings` folder to png and moves them to
-  the `workdocs/resources` folder;
-- `uml` - compiles all PlantUML `*.puml` files in the `workdocs/uml` folder to png and moves them to
-  the `workdocs/resources` folder;
-- `docs` - compiles all the coverage, drawings, uml, jsdocs, and md docs into a readable web page under `./docs`. Will be made available at [GitHub Pages](https://decaf-ts.github.io/for-fabric);
-- `publish-docs` - publishes the content of `./workdocs/confluence` to confluence according to the config at `./workdocs/confluence/.markdown-confluence.json`.
-  Uses [markdown-confluence](https://markdown-confluence.com/introduction.html). Check their documentation for configuration details;
+- `do-install` - installs root dependencies with `.npmtoken` and installs `deployment/` dependencies;
+- `update-scripts`: pulls the GitHub actions, templates, and style configs from the [for-fabric](https://github.com/decaf-ts/for-fabric) repository, overwriting the existing;
+- `on-first-run`: runs the initial setup script;
+- `set-git-auth` - changes git config to include the token (no longer requires manual auth);
+- `postinstall` - runs only on the first installation to trigger the dependency update and self-deletes;
+- `flash-forward` - updates all dependencies (use with care);
+- `reset` - resets and reinstalls the repository (destructive; use with care);
+- `build` - builds the code with `decaf build --dev` (`lib` and `dist`);
+- `build:prod` - builds the code in production mode;
+- `build:contract` - builds the library, contract image, and simple/on-prem CCAAS definitions through `deployment/`;
+- `test` - Jest with coverage using the default config (runs every non-ignored test matched by `testRegex`, including e2e; prefer the explicit scripts below);
+- `test:unit` - unit tests under `tests/unit` (no coverage);
+- `test:all` - unit tests under `tests/unit` (despite the name, it does not run e2e);
+- `test:e2e` - E2E suites under `tests/e2e` against the booted network;
+- `test:smoke` - infrastructure smoke E2E only;
+- `test:e2e:infra` - builds and boots the lightweight network needed by the E2E suite;
+- `test:e2e:coverage` - E2E suites with `jest.e2e.coverage.config.cjs` thresholds and reports under `workdocs/reports/coverage-e2e/`;
+- `test:e2e:all` - `test:e2e:infra` then `test:e2e:coverage`;
+- `test:infrastructure:up` / `test:infrastructure:down` - lightweight E2E network boot / full teardown;
+- `infrastructure:up` / `infrastructure:down` - full shared network (second channel + on-prem contract) boot / teardown;
+- `infrastructure:clean` - removes local generated docker-data, infra storage/tmp/sequence, chaincode bundles, and tracker counts;
+- `update:contract` - rebuilds library/image and updates deployed `simple-chaincode` across live orgs;
+- `test:infrastructure:transactions` / `test:client` - deployment transaction suite / orgb client suite;
+- `test:integration` - runs legacy `tests/integration` suites together with `tests/e2e` (requires the booted network);
+- `test:circular` - checks for circular dependencies;
+- `coverage` - runs unit tests with the default coverage config and writes reports/badges under `workdocs/reports/`;
+- `prepare-pr` - lint-fix, production build, unit coverage, and docs;
+- `lint` - runs ESLint on the code folder;
+- `lint-fix` - auto-fixes ESLint issues;
+- `prepare-release` - production build before a tag;
+- `release` - triggers a new tag being pushed to master;
+- `clean-publish` - cleans `package.json` for publishing;
+- `drawings` - compiles DrawIO files in `workdocs/drawings` to PNG under `workdocs/resources` (requires Docker);
+- `uml` - compiles PlantUML files in `workdocs/uml` to PNG under `workdocs/resources` (requires Docker);
+- `docs` - regenerates `README.md` and the JSDoc/Markdown site under `./docs` via `build-scripts --docs` (no gulpfile); published at [GitHub Pages](https://decaf-ts.github.io/for-fabric);
+- `publish-docs` - publishes `./workdocs/confluence` per `./workdocs/confluence/.markdown-confluence.json` using [markdown-confluence](https://markdown-confluence.com/introduction.html);
 
 ## Linting
 
@@ -90,90 +96,59 @@ Please configure your IDE to recognize these files and perform automatic validat
 
 Preconfigured Jest based testing:
 
-- `npm run test` - default repository test script. defaults to `test:unit`;
-- `npm run test:unit` - unit tests under the `tests/unit` folder without coverage;
-- `npm run test:all` - include a dist/bundle test under `tests/bundling` (helps with circular dependencies dist test);
-- `npm run test:bundling` - integration tests under the `tests/integration` folder;
-- `npm run test:circular` - stores coverage results under `workdocs/coverage`;
-- `npm run coverage` - stores coverage & test reports under `workdocs/reports`;
-- Coverage and test results will become part of exported docs;
-- ignores `cli.ts` from coverage since that is an executable file;
-- uses `jest.config.ts` as its base config;
-- uses `workdocs/reports/jest.coverage.config.ts` as its base config;
-- defines the coverage threshold in `workdocs/reports/jest.coverage.config.ts`;
+- `npm run test:unit` - unit tests under `tests/unit` without coverage;
+- `npm run test:all` - unit tests only (`tests/unit`); it does not run e2e;
+- `npm run test:e2e` - E2E suites under `tests/e2e` against a booted network;
+- `npm run test:e2e:coverage` - same suites with E2E coverage thresholds and reports;
+- `npm run test:smoke` - smoke E2E only;
+- `npm run test:e2e:infra` - builds and boots the lightweight E2E network;
+- `npm run test:e2e:all` - boot network, then E2E coverage gate;
+- `npm run test:integration` - legacy `tests/integration` suites plus `tests/e2e`;
+- `npm run coverage` - unit tests with coverage using `workdocs/reports/jest.coverage.config.cjs`;
+- `npm run test:circular` - circular-dependency check (`dpdm`);
+- unit coverage and results become part of exported docs under `workdocs/reports/`;
+- the default `jest.config.cjs` ignores `/src/bin`, `/tests/integration2/`, and `/tests/infrastructure/`;
+- `jest.e2e.coverage.config.cjs` excludes CLI entrypoints and deployed contract code (`src/contract/**`, `src/contracts/**`) from E2E coverage and enforces global thresholds (statements 80, branches 65, functions 80, lines 80);
+- E2E tests need Docker and the network from `deployment/README.md`; `tests/docker-host.ts` handles remote-Docker localhost port forwarding.
 
 ## Contracts
 
-### General information
+Contracts are deployed as CCAAS chaincode against the local Fabric network. The old manual `docker/infrastructure/chaincode` copy-and-`git checkout` workflow is superseded.
 
-To test/debug a contract implementation first you need to deploy it, there is a basic infrastructure available to boot the contract.
+### Local workflow
 
-In the docker/infrastructure folder, you will find this basic setup. To test/debug a contract, copy the contract’s JavaScript code into the chaincode folder.
+1. Install prerequisites (`npm install`, then `npm run do-install` in `deployment/`).
+2. Build and boot:
+   - `npm run test:e2e:infra` for the E2E network (`simple-chaincode`, orgb/orgc onboarded), or
+   - `npm run infrastructure:up` for the full shared network (second channel and `simple-on-prem-chaincode`).
+3. Run contract/client suites:
+   - `npm run test:e2e` or `npm run test:e2e:coverage`;
+   - `npm run test:infrastructure:transactions` (orga) and `npm run test:client` (orgb);
+   - `npm run test:smoke` for the minimal deployed-contract check.
+4. After changing contract/library sources while the network is up:
+   - `npm run update:contract` rebuilds `lib/cjs` and the contract image, regenerates `META-INF` from `lib/cjs/contract/models`, recreates the contract containers, and installs/approves/commits the new sequence across live orgs (orgb/orgc only when their peers are running). It updates `simple-chaincode` only; `simple-on-prem-chaincode` requires a reboot/on-prem deploy.
+5. Reset:
+   - `npm run infrastructure:down` tears down orgc/orgb/orga stacks via compose (`down --rmi local -v`) and removes generated local state (`infrastructure:clean`). See `deployment/README.md` for what is removed and what remains (unrelated Docker resources, cached base images, build outputs).
 
-The contract must include:
+Generated artifacts under `docker/infrastructure/chaincode`, `docker/docker-data`, and `deployment/tests/infrastructure/{storage,tmp,sequence.txt}` are not committed; `npm run infrastructure:clean` removes them.
 
-- package.json
+Contract entry points must import `@decaf-ts/for-fabric/contracts/bootstrap` (or `@decaf-ts/for-fabric/contracts`, which bootstraps automatically) before defining contracts. Event emission is native: contracts emit one deterministic chaincode event per transaction through `FabricEventScope`; do not reintroduce `syntheticEvents` or local event proxies. See `5-HowToUse.md` for the event contract and the channel-wide visibility caveat.
 
-- npm-shrinkwrap.json/ package-lock.json
+### Debugging flow
 
-- Transpiled files for the contract
-
-### Transpiling a contract
-
-If you need to transpile the contract you can use the weaver binary.
-An example is provided bellow pointing to a test implementation.
-
-```
-npx weaver compile-contract -d --contract-file ./tests/assets/contract/asset-transfer/index.ts --output-dir ./docker/infrastructure/chaincode
-```
-
-### Booting the contract infrastructure
-
-Run:
-`npm run infrastructure:up`
-
-#### Debuging Flow
-
-To be able to debug the contracts there are a few changes we need to make. First on the start command needs to change to `  "start": "node --inspect=0.0.0.0:9229 path/to/entry/file"   ` the the code should be adapted so it can be called via node. An example of the entry file can be found in /tests/assets/serialized-contract-debug/index.js.
-
-After this adjustmets boot the infrastructure with the debug prepared contract. Check the ip of the instance of the contract you want to debug, copy it and when running the Attach To Remote Launch a input prompt will ask for the remote address. Paste the ip from the container and you are ready to debug. You can place breakpoints in the docker/infrastructure/chaincode folder.
-
-#### Testing Flow
-
-To test the contract you have to transpile and place it in the docker/infrastrucure/chaincode folder. Don't forget to add a package.json and a package-lock.json or npm-shrinkwrap.json file for that contract. An example of these files could be found under tests/contract/asset-transfer/\*.
-
-After the chaincode is in place you simply have to run:  
-`npm run infrastructure:up`
-
-To reset the environment to test another contract or to clean test the same contract first destroy the current environment by running the command:
-
-`npm run infrastructure:down`
-
-When the command finishes remove the folder docker/infrastructure/storage and run the command:
-`git checkout docker/`
-
-This sucessfully resets the repository and you can restart the process by changing the contract to be tested or booting the infrastructure again.
+The debug entry approach still applies to a CCAAS chaincode container: build the contract with a `--inspect=0.0.0.0:9229` start command, deploy it with the normal infrastructure scripts, then attach your debugger to the contract container address (`docker inspect` the org's `ccaas` container). Breakpoints apply to the code copied into the deployed contract image/package, not a hand-edited chaincode folder.
 
 ## Documentation
 
 The repository proposes a [way to generate documentation](./Documentation.md) that while still not ideal, produces very consistent results.
 
-There are 3 steps in generating the documentation (automated in CI):
+The relevant scripts are:
 
-- `npm run drawings` - generates png files from each drawing in the `workdocs/drawings` folder and moves them to the `workdocs/resources` folder (requires Docker);
-- `npm run uml` - generates png files from each PlantUML diagram in the `workdocs/uml` folder and moves them to the `workdocs/resources` folder (requires Docker);
-- `npm run docs` - this has several stages, defined under the `gulp docs` (gulpfile.js):
-  - compiles the Readme file via md compile:
-    - enables keeping separate files for sections that are then joined into a single file;
-    - Allows keeping specific files in the jsdoc tutorial folder so they show up on their own menu;
-  - compiles the documentation from the source code using jsdoc:
-    - uses the better docs template with the category and component plugins
-    - uses the mermaid jsdoc plugin to imbue uml diagrams in the docs
-    - includes a nav link to the test coverage results;
-  - copies the jsdoc and mds to `/docs`;
-  - copies the `./workdocs/{drawings, uml, assets, resources}` to `./docs`;
+- `npm run drawings` - generates PNG files from each DrawIO drawing in `workdocs/drawings` and moves them to `workdocs/resources` (requires Docker);
+- `npm run uml` - generates PNG files from each PlantUML diagram in `workdocs/uml` and moves them to `workdocs/resources` (requires Docker);
+- `npm run docs` - runs `build-scripts --docs`: cleans `./docs`, assembles `README.md` from the `workdocs/Readme.md` include list, compiles JSDoc with the better-docs template (category/component/mermaid plugins and coverage links), and copies Markdown/assets/resources into `./docs`.
 
-The produced `docs` folder contains the resulting documentation;
+Edit `workdocs/*.md` sources (and module `AGENTS.md`/`deployment/README.md` for workflows), then run `npm run docs`; never edit generated `README.md` directly. The produced `docs/` folder contains the resulting documentation.
 
 ## Continuous Integration/Deployment
 
@@ -263,13 +238,14 @@ for-fabric
 │   .snyk                           <-- vulnerability scan (via snyk) config
 │   .token                          <-- token for dependencies in private registries
 │   .eslint.config.js               <-- linting for the project
-│   gulpfile.js                     <-- Gulp build scripts. used for building na other features (eg docs)
-│   jest.config.ts                  <-- Tests Configuration file
+│   jest.config.cjs                 <-- Unit test Jest configuration
+│   jest.e2e.coverage.config.cjs    <-- E2E coverage configuration and thresholds
+│   AGENTS.md                       <-- Agent/module entry point (scripts, infra, event pipeline rules)
 │   LICENCE.md                      <-- Licence disclamer
 │   package.json
 │   package-lock.json
 │   README.md                       <-- Readme File dynamically compiled from 'workdocs' via the 'docs' npm script
-│   tsconfig.json                   <-- Typescript config file. Is overriden in 'gulpfile.js'
+│   tsconfig.json                   <-- Typescript config file
 │
 └───.github
 │   │   ...                         <-- github workflows and templates
@@ -296,10 +272,12 @@ for-fabric
 └───src
 │   │   ...                         <-- Source code for this repository
 │
+└───deployment                      <-- Local Fabric network, deployment scripts, and deployment E2E suites (see deployment/README.md)
+│
 └───tests
-│   │───bundling                    <-- Tests the result of the produced bundle
+│   │───e2e                         <-- E2E suites against the booted Fabric network
 │   │───unit                        <-- Unit tests
-│   └───integration                 <-- Integration tests
+│   └───integration                 <-- Legacy integration tests
 │
 └───workdocs                        <-- Folder with all pre-compiled documentation
     │───assets                      <-- Documentation asset folder
@@ -311,7 +289,8 @@ for-fabric
     │   └───data                    <-- folder used as temp while genrating reports wiht attachements
     │   └───html                    <-- test results (jest-html-reporters) complete test report with attachements
     │   └───junit                   <-- test results (junit xml)
-    │   └───jest.coverage.config.ts <-- jest config collecting coverage and exporting test results (extends base config)
+    │   └───jest.coverage.config.cjs <-- jest config collecting unit coverage and exporting test results (extends base config)
+    │   └───coverage-e2e            <-- Auto generated E2E coverage reports (text/lcov/json-summary)
     │───resources                   <-- Folder storing generated content (compiled uml, drawio, etc)
     │───tutorials                   <-- Tutorial folder (will show up on tutorial section in generated documentation)
     │───uml                         <-- folder containing puml files to be compiled along with the documentation
@@ -356,12 +335,12 @@ Common commands for builds, tests, and documentation generation are available in
 
   - `tests/Unit Tests` - Runs all unit tests (analog to `test:unit`)
   - `tests/Integration Tests` - Runs all integration tests (analog to `test:integration`)
-  - `tests/Bundling Tests` - Runs the dist and bundling tests (analog to `test:bundling`)
-  - `All Tests` - Runs all tests (analog to `test:all`)
+  - `tests/Smoke Tests` - Runs the infrastructure smoke suite (analog to `test:smoke`)
+  - `All Tests` - Runs unit tests matched by the default config (analog to `test`)
 
 - Node integration:
   - `repo/docs` - Builds documentation (analog to `docs`)
-  - `repo/coverage` - runs `test:all`, collects coverage (csv, HTML), generates test reports (junit, HTML) (analog to `coverage`)
+  - `repo/coverage` - runs `test:unit`, collects coverage, generates test reports (junit, HTML) (analog to `coverage`)
   - `repo/uml` - builds uml into png files (analog to `uml`)
   - `repo/test:circular` - test code for circular dependencies (analog to `test:circular`)
   - `repo/lint-fix` - tries to fix linting issues (analog to `lint-fix`)

@@ -1,6 +1,8 @@
 import {
   MaybeContextualArg,
+  Paginator,
   PagingError,
+  SerializedPage,
   Sequence,
   Context,
 } from "@decaf-ts/core";
@@ -16,34 +18,30 @@ import {
 } from "../shared/decorators";
 
 /**
- * @description Paginator for CouchDB query results
- * @summary Implements pagination for CouchDB queries using bookmarks for efficient navigation through result sets
+ * @description Paginator for Fabric contract queries
+ * @summary Extends the CouchDB paginator with manual aggregate queries and cached Fabric bookmarks, supporting forward paging, serialized page replay and `previous()` navigation while applying segregation and mirror flags to the contract context.
  * @template M - The model type that extends Model
- * @template R - The result type
- * @param {FabricCo<any, any, any>} adapter - The CouchDB adapter
+ * @param {FabricContractAdapter} adapter - The Fabric contract adapter executing queries
  * @param {MangoQuery} query - The Mango query to paginate
  * @param {number} size - The page size
  * @param {Constructor<M>} clazz - The model constructor
- * @class CouchDBPaginator
+ * @class FabricContractPaginator
+ * @extends {CouchDBPaginator<M>}
  * @example
- * // Example of using CouchDBPaginator
- * const adapter = new MyCouchDBAdapter(scope);
- * const query = { selector: { type: "user" } };
- * const paginator = new CouchDBPaginator(adapter, query, 10, User);
- *
- * // Get the first page
+ * ```typescript
+ * const paginator = new FabricContractPaginator(adapter, query, 10, User);
  * const page1 = await paginator.page(1);
- *
- * // Get the next page
  * const page2 = await paginator.page(2);
+ * const back = await paginator.previous();
+ * ```
  */
 export class FabricContractPaginator<
   M extends Model,
 > extends CouchDBPaginator<M> {
   /**
-   * @description Creates a new CouchDBPaginator instance
-   * @summary Initializes a paginator for CouchDB query results
-   * @param {CouchDBAdapter<any, any, any, any>} adapter - The CouchDB adapter
+   * @description Creates a new FabricContractPaginator instance
+   * @summary Initializes a paginator for Fabric contract query results
+   * @param {FabricContractAdapter} adapter - The Fabric contract adapter executing queries
    * @param {MangoQuery} query - The Mango query to paginate
    * @param {number} size - The page size
    * @param {Constructor<M>} clazz - The model constructor
@@ -74,6 +72,52 @@ export class FabricContractPaginator<
 
   private hasBookmark(value: unknown): value is string {
     return typeof value === "string" && value.length > 0;
+  }
+
+  /**
+   * @description Applies a serialized page state
+   * @summary Deserializes the provided page (or accepts an already deserialized page), caches its Fabric bookmark for the following page and delegates to the base CouchDB paginator `apply`.
+   * @param {string | SerializedPage<M>} serialization - Serialized page state or deserialized page object
+   * @return {M[]} The models contained in the applied page
+   */
+  override apply(serialization: string | SerializedPage<M>): M[] {
+    const serialized =
+      typeof serialization === "string"
+        ? Paginator.deserialize<M>(serialization)
+        : serialization;
+    if (
+      serialized &&
+      typeof serialized.current === "number" &&
+      this.hasBookmark(serialized.bookmark)
+    ) {
+      this._bookmarks.set(serialized.current + 1, serialized.bookmark);
+    }
+    return super.apply(serialized);
+  }
+
+  /**
+   * @description Moves to the previous page
+   * @summary Pages directly when the statement is not a prepared statement; for prepared statements, clears the bookmark when already at or before page 1, otherwise pages with the bookmark cached for the target page.
+   * @param {...MaybeContextualArg<any>} args - Additional contextual arguments
+   * @return {Promise<M[]>} The models on the previous page
+   * @throws {PagingError} When the target page's Fabric bookmark has not been cached (random page access requires paging forward from page 1)
+   */
+  override async previous(...args: MaybeContextualArg<any>): Promise<M[]> {
+    const target = this.current - 1;
+    if (!this.isPreparedStatement()) {
+      return this.page(target, ...args);
+    }
+    if (target <= 1) {
+      this._bookmark = undefined;
+      return this.page(target, ...args);
+    }
+    const bookmark = this._bookmarks.get(target);
+    if (!this.hasBookmark(bookmark)) {
+      throw new PagingError(
+        "Random page access requires a cached Fabric bookmark. Start at page 1 and page forward."
+      );
+    }
+    return this.page(target, bookmark, ...args);
   }
 
   /**

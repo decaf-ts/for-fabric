@@ -72,6 +72,7 @@ import {
   AllOperationKeys,
 } from "@decaf-ts/core";
 import { FabricFlavour, FabricModelKeys } from "../shared/constants";
+import { canonicalMspId } from "../shared/msp";
 import { ClientSerializer } from "../shared/ClientSerializer";
 import { FabricClientContext } from "./FabricClientContext";
 import { FabricClientDispatch } from "./FabricClientDispatch";
@@ -106,35 +107,37 @@ type LegacyPeerWithName = LegacyPeerTarget & { name: string };
 
 /**
  * @description Adapter for interacting with Hyperledger Fabric networks
- * @summary The FabricAdapter extends CouchDBAdapter to provide a seamless interface for interacting with Hyperledger Fabric networks.
- * It handles connection management, transaction submission, and CRUD operations against Fabric chaincode.
- * @template PeerConfig - Configuration type for connecting to a Fabric peer
- * @template FabricFlags - Flags specific to Fabric operations
- * @template Context<FabricFlags> - Context type containing Fabric-specific flags
- * @param config - Configuration for connecting to a Fabric peer
- * @param alias - Optional alias for the adapter instance
+ * @summary The FabricClientAdapter extends CouchDBAdapter to provide a seamless interface for interacting with Hyperledger Fabric networks.
+ * It handles connection management, transaction submission, per-operation config overrides, mirror endorsing organizations and CRUD operations against Fabric chaincode. Native chaincode events are consumed through {@link FabricClientDispatch}.
+ * @param {PeerConfig} config - Configuration for connecting to a Fabric peer
+ * @param {string} [alias] - Optional alias for the adapter instance
  * @class FabricClientAdapter
+ * @extends {Adapter<PeerConfig, Client, MangoQuery, FabricClientContext>}
  * @example
  * ```typescript
- * // Create a new FabricAdapter instance
  * const config: PeerConfig = {
- *   mspId: 'Org1MSP',
- *   peerEndpoint: 'localhost:7051',
- *   channelName: 'mychannel',
- *   chaincodeName: 'mycc',
- *   contractName: 'mycontract',
- *   tlsCertPath: '/path/to/tls/cert',
- *   certDirectoryPath: '/path/to/cert/dir',
- *   keyDirectoryPath: '/path/to/key/dir'
+ *   cryptoPath: "/path/to/crypto",
+ *   keyCertOrDirectoryPath: "/path/to/key/dir",
+ *   certCertOrDirectoryPath: "/path/to/cert/dir",
+ *   tlsCert: "/path/to/tls-ca-cert.pem",
+ *   peerEndpoint: "localhost:7051",
+ *   peerHostAlias: "peer0.org1.example.com",
+ *   chaincodeName: "mycc",
+ *   contractName: "mycontract",
+ *   mspId: "Org1MSP",
+ *   channel: "mychannel",
+ *   evaluateTimeout: 30000,
+ *   endorseTimeout: 30000,
+ *   submitTimeout: 30000,
+ *   commitTimeout: 30000,
  * };
  *
- * const adapter = new FabricAdapter(config, 'org1-adapter');
- *
- * // Use the adapter to interact with the Fabric network
- * const result = await adapter.read('users', 'user1', mySerializer);
+ * const adapter = new FabricClientAdapter(config, "org1-adapter");
+ * const result = await adapter.read(User, 1);
  * ```
  * @mermaid
  * sequenceDiagram
+ *   autonumber
  *   participant Client
  *   participant FabricAdapter
  *   participant Gateway
@@ -621,12 +624,12 @@ export class FabricClientAdapter extends Adapter<
 
   /**
    * @description Prepares a model for persistence
-   * @summary Converts a model instance into a format suitable for database storage,
-   * handling column mapping and separating transient properties
+   * @summary Converts a model instance into a format suitable for database storage, handling column mapping, preserving persistence metadata, and separating transient properties. For mirrored models with mirroring enabled it also canonicalizes the mirror MSP id and merges the adapter's own MSP, any configured endorsing organizations and the mirror MSP into `endorsingOrgs`/`endorsingOrganizations` with `legacy: true`.
    * @template M - The model type
    * @param {M} model - The model instance to prepare
-   * @param pk - The primary key property name
-   * @return The prepared data
+   * @param {...ContextualArgs<FabricClientContext>} args - Additional contextual arguments
+   * @return {object} The prepared data split into record/model, id, transient, privates and shared parts
+   * @throws {InternalError} When mirroring is enabled for a model whose mirror metadata has no resolvable MSP id
    */
   override prepare<M extends Model>(
     model: M,
@@ -652,11 +655,14 @@ export class FabricClientAdapter extends Adapter<
       ctx.get("allowMirroring") &&
       (!mirrorMeta.allow || mirrorMeta.allow(this, ctx))
     ) {
-      const mirrorMsp = mirrorMeta.mspId;
+      const mirrorMsp = mirrorMeta.mspId
+        ? canonicalMspId(mirrorMeta.mspId, [this.config.mspId])
+        : undefined;
       if (!mirrorMsp) throw new InternalError(`No mirror MSP could be found`);
       let msps = this.getEndorsingOrganizations(ctx) || [];
       msps = Array.isArray(msps) ? msps : [msps];
-      const merged = [...new Set([...msps, mirrorMsp])];
+      const ownMsp = this.config.mspId ? [this.config.mspId] : [];
+      const merged = [...new Set([...ownMsp, ...msps, mirrorMsp])];
       ctx.accumulate({
         endorsingOrgs: merged,
         endorsingOrganizations: merged,
@@ -1155,17 +1161,44 @@ export class FabricClientAdapter extends Adapter<
   }
 
   /**
+   * @description Resolves the effective peer configuration for an operation
+   * @summary Returns a shallow copy of the adapter's base PeerConfig overlaid with any per-operation context overrides for key/cert paths, chaincode/contract name, size limit, MSP id and channel.
+   * @param {FabricClientContext} ctx - The operation context carrying optional config overrides
+   * @return {PeerConfig} The effective peer configuration for the operation
+   */
+  protected configFor(ctx: FabricClientContext): PeerConfig {
+    const overrides: Partial<PeerConfig> = {};
+    const keys: (keyof FabricClientFlags)[] = [
+      "keyCertOrDirectoryPath",
+      "certCertOrDirectoryPath",
+      "chaincodeName",
+      "contractName",
+      "sizeLimit",
+      "mspId",
+      "channel",
+    ];
+    for (const key of keys) {
+      const value = ctx.getOrUndefined(key);
+      if (typeof value !== "undefined") (overrides as any)[key] = value;
+    }
+    return Object.assign({}, this.config, overrides);
+  }
+
+  /**
    * @description Gets a Gateway instance for the Fabric network
-   * @summary Creates a new Gateway instance using the current client
+   * @summary Creates a new Gateway instance using the current client and the operation-resolved peer configuration from {@link configFor}.
+   * @param {FabricClientContext} ctx - The operation context
    * @return {Promise<Gateway>} Promise resolving to the Gateway instance
    */
   protected async Gateway(ctx: FabricClientContext): Promise<Gateway> {
-    return FabricClientAdapter.getGateway(ctx, this.config, this.client);
+    return FabricClientAdapter.getGateway(ctx, this.configFor(ctx), this.client);
   }
 
   /**
    * @description Gets a Contract instance for the Fabric chaincode
-   * @summary Creates a new Contract instance using the current Gateway
+   * @summary Creates a new Contract instance using the current Gateway and the operation-resolved peer configuration from {@link configFor}.
+   * @param {FabricClientContext} ctx - The operation context
+   * @param {Constructor<Model<any>> | string} [clazzOrContractName] - Optional model constructor or explicit contract name
    * @return {Promise<Contrakt>} Promise resolving to the Contract instance
    */
   protected async Contract(
@@ -1174,7 +1207,7 @@ export class FabricClientAdapter extends Adapter<
   ): Promise<Contrakt> {
     return FabricClientAdapter.getContract(
       await this.Gateway(ctx),
-      this.config,
+      this.configFor(ctx),
       clazzOrContractName,
       ctx
     );
@@ -1182,22 +1215,26 @@ export class FabricClientAdapter extends Adapter<
 
   /**
    * @description Executes a transaction on the Fabric network
-   * @summary Submits or evaluates a transaction on the Fabric chaincode
+   * @summary Submits or evaluates a transaction on the Fabric chaincode using the operation-resolved gateway configuration. Non-empty endorsingOrganizations are forwarded to the Gateway proposal; when legacy explicit-endorser mode is active the legacy submit path is used instead. The gateway connection is always closed in the finally block.
+   * @param {FabricClientContext} ctx - The operation context, including any per-operation config overrides
    * @param {string} api - The chaincode function to call
-   * @param {boolean} submit - Whether to submit (true) or evaluate (false) the transaction
+   * @param {boolean} [submit=true] - Whether to submit (true) or evaluate (false) the transaction
    * @param {any[]} [args] - Arguments to pass to the chaincode function
-   * @param {Record<string, string>} [transientData] - Transient data for the transaction
-   * @param {Array<string>} [endorsingOrganizations] - Organizations that must endorse the transaction
+   * @param {Record<string, any>} [transientData={}] - Transient data for the transaction
+   * @param {Array<string>} [endorsingOrganizations] - Organizations that must endorse the transaction; omitted when empty
+   * @param {Constructor<Model<any>> | string} [clazzOrContractName] - Optional model constructor or explicit contract name
    * @return {Promise<Uint8Array>} Promise resolving to the transaction result
+   * @throws {BaseError} Parsed Fabric/gateway errors
    * @mermaid
    * sequenceDiagram
+   *   autonumber
    *   participant FabricAdapter
    *   participant Gateway
    *   participant Contract
    *   participant Chaincode
    *
-   *   FabricAdapter->>Gateway: connect()
-   *   FabricAdapter->>Contract: getContract()
+   *   FabricAdapter->>Gateway: getGateway(configFor(ctx))
+   *   FabricAdapter->>Contract: getContract(gateway, configFor(ctx))
    *   alt submit transaction
    *     FabricAdapter->>Contract: submit(api, proposalOptions)
    *   else evaluate transaction
@@ -1262,8 +1299,8 @@ export class FabricClientAdapter extends Adapter<
               {}
             )
           : undefined,
-        endorsingOrganizations: ctx.getOrUndefined("allowManualEndorsingOrgs")
-          ? endorsingOrganizations || undefined
+        endorsingOrganizations: endorsingOrganizations?.length
+          ? endorsingOrganizations
           : undefined, // mspId list
       };
 
@@ -1271,7 +1308,7 @@ export class FabricClientAdapter extends Adapter<
     } catch (e: any) {
       throw this.parseError(e);
     } finally {
-      this.log.debug(`Closing ${this.config.mspId} gateway connection`);
+      this.log.debug(`Closing ${this.configFor(ctx).mspId} gateway connection`);
       gateway.close();
     }
   }
@@ -1690,9 +1727,8 @@ export class FabricClientAdapter extends Adapter<
 
   /**
    * @description Shuts down the connection to the Fabric network
-   * @summary Closes the active dispatch (which in turn closes any gateway
-   * event subscription) via the base class, then closes the gRPC client.
-   * Works correctly regardless of whether `syntheticEvents` is enabled.
+   * @summary Closes the active dispatch (which in turn closes any gateway event subscription) via the base class, then closes the gRPC client.
+   * @param {...MaybeContextualArg<FabricClientContext>} args - Optional contextual arguments forwarded to the base shutdown
    * @return {Promise<void>} Promise that resolves when all connections are closed
    */
   override async shutdown(

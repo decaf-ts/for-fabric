@@ -5,6 +5,7 @@ import { Contextual } from "@decaf-ts/db-decorators";
 import { Logger, Logging, style } from "@decaf-ts/logging";
 import { FabricClientAdapter } from "../../src/client/index";
 import { FabricFlavour } from "../../src/shared/index";
+import { ensureDefaultFabricPortForwards } from "../docker-host";
 
 export type DecafE2eConfig<A extends Adapter<any, any, any, any>> = {
   flavour: string;
@@ -48,12 +49,32 @@ const ctxMock = jest
     }
   );
 
+export function defaultPeerConfig() {
+  return {
+    cryptoPath: "./docker/docker-data",
+    keyCertOrDirectoryPath: "./docker/docker-data/admin/ca/msp/keystore",
+    certCertOrDirectoryPath: "./docker/docker-data/admin/ca/msp/signcerts",
+    tlsCert: "./docker/docker-data/tls-ca-cert.pem",
+    peerEndpoint: `localhost:${process.env.FABRIC_PEER_PORT || 7050}`,
+    peerHostAlias: "localhost",
+    chaincodeName: process.env.FABRIC_CHAINCODE_NAME || "simple-chaincode",
+    ca: process.env.FABRIC_CA_NAME || "orga-ca",
+    mspId: process.env.FABRIC_MSP_ID || "OrgaMSP",
+    channel: process.env.FABRIC_CHANNEL || "simple-channel",
+    evaluateTimeout: 5,
+    endorseTimeout: 15,
+    submitTimeout: 5,
+    commitTimeout: 60,
+  };
+}
+
 export const E2eConfig: DecafE2eConfig<FabricClientAdapter> = {
   flavour: FabricFlavour,
   adapterClazz: FabricClientAdapter,
   logger: logger,
   adapterFactory: async (conf?: any, ...initArgs: any[]) => {
-    const adapter = new E2eConfig.adapterClazz(conf || { user: "e2e-user" });
+    await ensureDefaultFabricPortForwards();
+    const adapter = new E2eConfig.adapterClazz(conf || defaultPeerConfig());
     await adapter.initialize(...initArgs);
     Adapter.setCurrent(adapter.alias);
     return adapter;

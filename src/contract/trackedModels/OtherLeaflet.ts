@@ -19,6 +19,7 @@ import { composed, readonly } from "@decaf-ts/db-decorators";
 import { description, uses } from "@decaf-ts/decoration";
 import { BaseIdentifiedModel } from "../models/BaseIdentifiedModel";
 import {
+  contract,
   FabricFlavour,
   mirror,
   NamespaceCollection,
@@ -30,10 +31,17 @@ import { historyDec } from "../models/history-dec";
 import { gtin } from "../models/gtin";
 import { OtherLeafletFile } from "./OtherLeafletFile";
 
+/**
+ * @description Shared ePI leaflet model bound to OtherLeafletContract
+ * @summary Represents an electronic product information leaflet linked to a product, batch and language. It is explicitly mapped to `OtherLeafletContract` so leaflet operations route to that contract.
+ * @class Leaflet
+ * @extends {BaseIdentifiedModel}
+ */
 @description(
   "Represents the ePI leaflet linked to a specific product, batch, and language."
 )
 @uses(FabricFlavour)
+@contract("OtherLeafletContract")
 @table("other_leaflet")
 @sharedData(NamespaceCollection("decaf-namespace"))
 @model()

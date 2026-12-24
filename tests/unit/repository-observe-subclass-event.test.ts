@@ -72,12 +72,9 @@ describe("Repository observer model subclass events", () => {
       close: jest.fn(),
     } as unknown as Client);
     jest.spyOn(adapter, "Dispatch").mockReturnValue(dispatch);
-
-    // Avoid the Fabric network: the dispatch proxy only needs create() to
-    // return, and the observers are notified by the real dispatch path.
-    const createSpy = jest
-      .spyOn(adapter, "create")
-      .mockResolvedValue({ id: "token-1" } as any);
+    // Do not open a real gateway subscription: this test drives the native
+    // event handling path directly with a simulated chaincode event.
+    (dispatch as any).start = jest.fn().mockResolvedValue(undefined);
 
     const baseRepo = new FabricClientRepository(adapter, Token, true);
     const subclassRepo = new FabricClientRepository(adapter, TokenModel, true);
@@ -89,33 +86,39 @@ describe("Repository observer model subclass events", () => {
     };
 
     baseRepo.observe(baseObserver);
-    await (dispatch as any).start();
     subclassRepo.observe(subclassObserver);
-    await (dispatch as any).start();
+    expect((dispatch as any).adapter).toBe(adapter);
 
-    await (adapter.create as any)(
-      Token,
-      "token-1",
-      { id: "token-1", name: "Token" },
-      new Context().accumulate({
-        noEmit: false,
-        noEmitSingle: false,
-        noEmitBulk: false,
-      })
-    );
+    const ctx = await adapter.context(OperationKeys.CREATE, {}, Token);
+    const result = { id: "token-1", name: "Token" };
+    (dispatch as any).models = [Token];
+    (dispatch as any).listeningStack = {
+      [Symbol.asyncIterator]: async function* () {
+        yield {
+          eventName: `${TABLE}_create_Org1MSP`,
+          payload: new TextEncoder().encode(
+            JSON.stringify({ id: "token-1", result })
+          ),
+        };
+      },
+      close: jest.fn().mockResolvedValue(undefined),
+    };
+
+    await (dispatch as any).handleEvents(ctx);
     await flushDispatch();
 
-    expect(createSpy).toHaveBeenCalledTimes(1);
     expect(baseObserver.refresh).toHaveBeenCalledWith(
       Token,
       OperationKeys.CREATE,
       "token-1",
+      result,
       expect.anything()
     );
     expect(subclassObserver.refresh).toHaveBeenCalledWith(
       Token,
       OperationKeys.CREATE,
       "token-1",
+      result,
       expect.anything()
     );
   });

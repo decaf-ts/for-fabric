@@ -1,11 +1,11 @@
 /**
- * @description Hyperledger Fabric Client Module for Decaf-ts
- * @summary This module provides client-side utilities and adapters to interact with Hyperledger Fabric networks using Decaf-ts. It exposes the Fabric client adapter, event dispatch utilities, and filesystem helpers for loading identities and keys.
- * @module client
+ * @description Hyperledger Fabric Client namespace for Decaf-ts
+ * @summary This namespace provides client-side utilities and adapters to interact with Hyperledger Fabric networks using Decaf-ts. It exposes the Fabric client adapter, event dispatch utilities, and filesystem helpers for loading identities and keys.
+ * @namespace client
  * @memberOf module:for-fabric
  * @example
  * // Create a client adapter and submit a transaction
- * // See also: {@link module:for-fabric~FabricClientAdapter} and {@link module:for-fabric~FabricClientDispatch}
+ * // See also: FabricClientAdapter and FabricClientDispatch
  */
 
 export * from "./collections";

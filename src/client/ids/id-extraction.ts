@@ -4,6 +4,18 @@ import { Constructor } from "@decaf-ts/decoration";
 import { SequenceOptions } from "@decaf-ts/core";
 import { composeAttributeValue } from "@decaf-ts/db-decorators";
 
+/**
+ * @description Extracts primary key values from models
+ * @summary Rebuilds the primary key for a single model or an array of models. For composed primary keys it first returns an already-present composed key value on the model (for example a chaincode-returned id) and only recomposes from fields when no key exists; otherwise it falls back to the supplied id argument.
+ * @template M - The model type
+ * @param {Constructor<M>} clazz - The model constructor
+ * @param {Array<M>|Array<Record<string, any>>} models - A model/record or array of models/records
+ * @param {PrimaryKeyType | PrimaryKeyType[]} ids - The fallback id value or matching array of id values
+ * @return {PrimaryKeyType | PrimaryKeyType[]} The extracted primary key or keys
+ * @throws {InternalError} When model/ids array lengths differ or a primary key cannot be resolved
+ * @function extractIds
+ * @memberOf module:for-fabric.client
+ */
 export function extractIds<M extends Model>(
   clazz: Constructor<M>,
   models: M | M[] | Record<string, any> | Record<string, any>[],
@@ -19,6 +31,14 @@ export function extractIds<M extends Model>(
     composed = composed || Model.composed(clazz, pk);
 
     if (composed) {
+      const existing = (m as any)[pk];
+      if (
+        existing !== undefined &&
+        existing !== null &&
+        existing !== ""
+      ) {
+        return existing;
+      }
       return composeAttributeValue(m as any, composed);
     }
 

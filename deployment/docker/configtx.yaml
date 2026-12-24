@@ -52,8 +52,8 @@ Application: &ApplicationDefaults
       Rule: "OutOf(1, '${ORG_MSPID}.admin', '${ORG_MSPID}.peer')"
 
     Endorsement:
-      Type: Signature
-      Rule: "OutOf(2, '${ORG_MSPID}.peer', '${ORG_MSPID}.peer')"
+      Type: ImplicitMeta
+      Rule: "ANY Endorsement"
 
   Capabilities:
     <<: *ApplicationCapabilities

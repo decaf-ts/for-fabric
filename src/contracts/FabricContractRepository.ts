@@ -537,6 +537,15 @@ export class FabricContractRepository<M extends Model> extends Repository<
     }
   }
 
+  /**
+   * @description Executes a named prepared statement against the Fabric repository
+   * @summary Resolves the context, verifies the statement name is registered on the repository, and invokes the corresponding statement method with contextual arguments. For `countOf` invoked with only a context argument, a leading `undefined` selector argument is inserted so the prepared statement signature is satisfied.
+   * @param {string} name - The prepared statement name
+   * @param {...MaybeContextualArg<FabricContractContext>} args - Statement arguments and optional context
+   * @return {Promise<any>} The statement result
+   * @throws {QueryError} When the statement name is not registered
+   * @throws {InternalError} When executing the statement fails with a non-BaseError
+   */
   override async statement(
     name: string,
     ...args: MaybeContextualArg<FabricContractContext>
@@ -553,7 +562,15 @@ export class FabricContractRepository<M extends Model> extends Repository<
 
     let result: any;
     try {
-      result = await (this as any)[name](...ctxArgs);
+      const callArgs = [...ctxArgs] as any[];
+      if (
+        name === PreparedStatementKeys.COUNT_OF &&
+        callArgs.length === 1 &&
+        callArgs[0] instanceof FabricContractContext
+      ) {
+        callArgs.unshift(undefined);
+      }
+      result = await (this as any)[name](...callArgs);
     } catch (e: unknown) {
       if (e instanceof BaseError) throw e;
       throw new InternalError(

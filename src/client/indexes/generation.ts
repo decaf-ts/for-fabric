@@ -128,13 +128,21 @@ export function readModelFile(file: any) {
   return values;
 }
 
+/**
+ * @description Loads model constructors from JavaScript files in one or more folders
+ * @summary Recursively reads `.js` files in the supplied folders, requires each file and collects its exported Model subclass instances, deduplicating models by constructor identity so re-exported models appear only once.
+ * @param {...string} folders - Folders to scan for compiled model files
+ * @return {Promise<Array<ModelConstructor<any>>>} The unique model constructors found
+ * @function readModelFolders
+ * @memberOf module:for-fabric.client
+ */
 export async function readModelFolders(
   ...folders: string[]
 ): Promise<ModelConstructor<any>[]> {
   const fs = require("fs");
   const path = require("path");
 
-  const result: ModelConstructor<any>[] = [];
+  const unique = new Map<Constructor<any>, ModelConstructor<any>>();
 
   for (const folder of folders) {
     const resolvedFolder = path.resolve(folder);
@@ -145,10 +153,12 @@ export async function readModelFolders(
       })
       .filter((f: any) => f.isFile() && f.name.endsWith("js"));
     for (const file of files) {
-      result.push(...readModelFile(file));
+      for (const model of readModelFile(file)) {
+        unique.set(model as unknown as Constructor<any>, model);
+      }
     }
   }
-  return result;
+  return [...unique.values()];
 }
 
 export function writeIndexes(

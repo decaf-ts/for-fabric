@@ -19,6 +19,5 @@ export type FabricClientFlags = FabricFlags & {
   allowContextTransientMap?: boolean;
   allowManualEndorsingOrgs: boolean;
   encryptTransient?: false | string | (() => string);
-  syntheticEvents?: boolean;
   mspEventOnly?: boolean;
 };

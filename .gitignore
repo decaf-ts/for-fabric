@@ -38,5 +38,6 @@
 /deployment/tests/infrastructure/storage/*
 /deployment/tests/infrastructure/tmp/*
 /deployment/tests/infrastructure/sequence.txt
+/deployment/docker/docker-data
 /tmp/.claude/
 /.claude/

@@ -6,6 +6,7 @@ import {
   UnsupportedError,
   PersistenceKeys,
 } from "@decaf-ts/core";
+import "../shared/overrides";
 import { PeerConfig } from "../shared/types";
 import { Client } from "@grpc/grpc-js";
 import { FabricClientAdapter } from "./FabricClientAdapter";
@@ -18,57 +19,49 @@ import {
 import {
   ChaincodeEvent,
   CloseableAsyncIterable,
+  Gateway,
 } from "@hyperledger/fabric-gateway";
 import { parseEventName } from "../shared/events";
+import { FabricFlavour } from "../shared/constants";
 import { Model } from "@decaf-ts/decorator-validation";
 import { Constructor } from "@decaf-ts/decoration";
 
 /**
  * @description Event dispatcher for Hyperledger Fabric chaincode events
- * @summary Listens for and processes events emitted by Fabric chaincode, dispatching them to registered observers
- * @template PeerConfig - Configuration type for connecting to a Fabric peer
- * @param client - gRPC client for connecting to the Fabric network
+ * @summary Listens to a live Fabric Gateway chaincode-event subscription (native events), resolves the event model, builds a per-event FabricClientContext, hydrates segregated payloads through the observed adapter, and refreshes registered observers sequentially.
+ * @param {Client} client - gRPC client for connecting to the Fabric network
  * @class FabricClientDispatch
+ * @extends {Dispatch<FabricClientAdapter>}
  * @example
  * ```typescript
- * // Create a new FabricDispatch instance
- * const client = await FabricAdapter.getClient(peerConfig);
- * const dispatch = new FabricDispatch(client);
- *
- * // Configure the dispatch with peer configuration
- * dispatch.configure(peerConfig);
- *
- * // Register an observer for a specific table and event
- * dispatch.observe('users', 'create', (id) => {
- *   console.log(`User created: ${id}`);
- * });
- *
- * // Start listening for events
- * await dispatch.start();
+ * const client = FabricClientAdapter.getClient(peerConfig);
+ * const dispatch = new FabricClientDispatch(client);
+ * adapter.observe(dispatch);
+ * adapter.refresh = dispatch.updateObservers.bind(dispatch);
+ * // Register observers through the adapter, then start the event stream.
+ * await adapter.dispatch.initialize();
  * ```
  * @mermaid
  * sequenceDiagram
+ *   autonumber
  *   participant Client
- *   participant FabricDispatch
+ *   participant FabricClientDispatch
  *   participant Gateway
  *   participant Network
  *   participant Chaincode
  *
- *   Client->>FabricDispatch: new FabricDispatch(client)
- *   Client->>FabricDispatch: configure(peerConfig)
- *   Client->>FabricDispatch: observe(table, event, callback)
- *   Client->>FabricDispatch: start()
- *   FabricDispatch->>FabricDispatch: initialize()
- *   FabricDispatch->>Gateway: getGateway(config, client)
+ *   Client->>FabricClientDispatch: observe(adapter)
+ *   FabricClientDispatch->>FabricClientDispatch: initialize()
+ *   FabricClientDispatch->>Gateway: getGateway(ctx, config, client)
  *   Gateway->>Network: getNetwork(channel)
  *   Network->>Network: getChaincodeEvents(chaincodeName)
- *   FabricDispatch->>FabricDispatch: handleEvents()
- *   loop For each event
- *     Chaincode-->>FabricDispatch: ChaincodeEvent
- *     FabricDispatch->>FabricDispatch: parseEventName(eventName)
- *     FabricDispatch->>FabricDispatch: parsePayload(payload)
- *     FabricDispatch->>FabricDispatch: updateObservers(table, event, id)
- *     FabricDispatch-->>Client: callback(id)
+ *   FabricClientDispatch->>FabricClientDispatch: handleEvents()
+ *   loop each ChaincodeEvent
+ *     Chaincode-->>FabricClientDispatch: ChaincodeEvent
+ *     FabricClientDispatch->>FabricClientDispatch: parseEventName(eventName)
+ *     FabricClientDispatch->>FabricClientDispatch: resolveEventModel(table)
+ *     FabricClientDispatch->>FabricClientDispatch: adapter.context(event, model)
+ *     FabricClientDispatch->>FabricClientDispatch: updateObservers(model, event, id)
  *   end
  */
 export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
@@ -77,13 +70,15 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
    */
   private listeningStack?: CloseableAsyncIterable<ChaincodeEvent>;
 
+  private gateway?: Gateway;
+
   /**
    * @description Text decoder for converting event payloads from bytes to strings
    */
   private decoder = new TextDecoder("utf8");
 
   /**
-   * @description Creates a new FabricDispatch instance
+   * @description Creates a new FabricClientDispatch instance
    * @summary Initializes a dispatcher for Fabric chaincode events
    * @param {Client} client - gRPC client for connecting to the Fabric network
    */
@@ -93,27 +88,48 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
 
   /**
    * @description Closes the event listening connection
-   * @summary Stops listening for chaincode events and releases resources
+   * @summary Resets the initialized flag, clears the stored listener stack and gateway, closes the base dispatch and then closes the event iterator and gateway. Closing permits the dispatch to be subscribed again later.
    * @return {Promise<void>} Promise that resolves when the connection is closed
    */
   override async close(
     ...ctxArgs: ContextualArgs<FabricClientContext>
   ): Promise<void> {
-    const { log, ctxArgs: loggedArgs } = (
-      await this.logCtx(ctxArgs, PersistenceKeys.SHUTDOWN, true)
-    ).for(this.close);
+    this.initialized = false;
+    const stack = this.listeningStack;
+    const gateway = this.gateway;
+    this.listeningStack = undefined;
+    this.gateway = undefined;
+    const closing = super.close(
+      ...([] as unknown as ContextualArgs<FabricClientContext>)
+    );
+    let log = this.log.for(this.close);
     try {
-      await super.close(...loggedArgs);
+      const logged = (await this.logCtx(
+        ctxArgs,
+        PersistenceKeys.SHUTDOWN,
+        true
+      )).for(this.close);
+      log = logged.log;
+    } catch (e: unknown) {
+      log.error(`Failed to prepare Fabric event listener shutdown`, e as Error);
+    }
+    try {
+      await closing;
     } catch (e: unknown) {
       log.error(`Failed to close Fabric proxies event listener`, e as Error);
     }
-    if (this.listeningStack) {
+    if (stack) {
       try {
-        await this.listeningStack.close();
+        await stack.close();
       } catch (e: unknown) {
         log.error(`Failed to close Fabric event listener`, e as Error);
-      } finally {
-        this.listeningStack = undefined;
+      }
+    }
+    if (gateway) {
+      try {
+        gateway.close();
+      } catch (e: unknown) {
+        log.error(`Failed to close Fabric gateway listener`, e as Error);
       }
     }
   }
@@ -122,18 +138,21 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
    * @description Parses event payload from binary format
    * @summary Converts a Uint8Array containing JSON to an object with an id property
    * @param {Uint8Array} jsonBytes - The binary payload from the chaincode event
-   * @return {{ id: string }} The parsed payload containing the record ID
+   * @return {object} The parsed payload containing the record ID and optional public result projection
    */
-  private parsePayload(jsonBytes: Uint8Array): { id: string; result?: any } {
+  private parsePayload(
+    jsonBytes: Uint8Array
+  ): { id: EventIds; result?: any } {
     const json = this.decoder.decode(jsonBytes);
     return JSON.parse(json);
   }
 
   /**
    * @description Starts observing an adapter
-   * @summary Connects this dispatch to an adapter to monitor its operations
+   * @summary Binds this dispatch to a FabricClientAdapter and returns an unsubscribe callback. Only FabricClientAdapter instances are supported.
    * @param {Adapter<any, any, any, any>} observer - The adapter to observe
-   * @return {void}
+   * @return {function(): void} Function that removes the observer from this dispatch
+   * @throws {UnsupportedError} When the observer is not a FabricClientAdapter
    */
   override observe(observer: Adapter<any, any, any, any>): () => void {
     if (!(observer instanceof FabricClientAdapter))
@@ -146,11 +165,13 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
 
   /**
    * @description Updates observers about a database event
-   * @summary Notifies observers about a change in the database
-   * @param {string} table - The name of the table where the change occurred
+   * @summary Refreshes the observed adapter for the resolved model or table, which in turn notifies registered repository observers. Returns without action when no adapter is observed.
+   * @param {Constructor<any> | string} model - The model constructor or table name affected by the event
    * @param {OperationKeys|BulkCrudOperationKeys|string} event - The type of operation that occurred
-   * @param {any} payload - The event payload
+   * @param {EventIds} id - The event record identifier or identifiers
+   * @param {...ContextualArgs} args - Additional contextual arguments
    * @return {Promise<void>} A promise that resolves when all observers have been notified
+   * @throws {InternalError} When refreshing the observed adapter fails
    */
   override async updateObservers(
     model: Constructor<any> | string,
@@ -179,37 +200,41 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
 
   /**
    * @description Processes incoming chaincode events
-   * @summary Listens for events from the chaincode and dispatches them to registered observers
+   * @summary Consumes the live gateway event iterator sequentially: parses each event name and payload, applies optional `mspEventOnly` owner filtering, resolves the model by registered or `@table` name, creates a per-event context when none is supplied, hydrates `@privateData`/`@sharedData` create/update payloads through authorized adapter reads (never delete), then refreshes observers. Malformed or unknown-model events are logged and skipped so the stream keeps running. On a stream error it closes the dispatch only if the session is still current.
+   * @param {FabricClientContext} [ctxArg] - Optional pre-built context shared by all events; a fresh per-event context is created when omitted.
+   * @param {number} [generation=this.currentGeneration()] - Session generation used to detect superseded subscriptions.
    * @return {Promise<void>} Promise that resolves when event handling stops
+   * @throws {InternalError} When the event stack has not been initialized
    * @mermaid
    * sequenceDiagram
-   *   participant FabricDispatch
+   *   autonumber
+   *   participant FabricClientDispatch
    *   participant EventStack
-   *   participant EventParser
+   *   participant Adapter
    *   participant Observers
    *
-   *   FabricDispatch->>FabricDispatch: handleEvents()
-   *   FabricDispatch->>EventStack: for await (const evt of listeningStack)
-   *   EventStack-->>FabricDispatch: ChaincodeEvent
-   *   FabricDispatch->>EventParser: parseEventName(evt.eventName)
-   *   EventParser-->>FabricDispatch: { table, event, owner }
-   *   FabricDispatch->>FabricDispatch: Check if event is for this MSP
-   *   FabricDispatch->>FabricDispatch: parsePayload(evt.payload)
-   *   FabricDispatch->>Observers: updateObservers(table, event, payload.id)
-   *   Observers-->>FabricDispatch: Callbacks executed
+   *   FabricClientDispatch->>EventStack: for await (const evt of listeningStack)
+   *   EventStack-->>FabricClientDispatch: ChaincodeEvent
+   *   FabricClientDispatch->>FabricClientDispatch: parseEventName(evt.eventName)
+   *   FabricClientDispatch->>FabricClientDispatch: parsePayload(evt.payload)
+   *   FabricClientDispatch->>Adapter: context(event, model)
+   *   alt segregated create/update
+   *     FabricClientDispatch->>Adapter: read / readAll(payload.id)
+   *     Adapter-->>FabricClientDispatch: hydrated result
+   *   end
+   *   FabricClientDispatch->>Observers: updateObservers(model, event, payload.id)
+   *   Observers-->>FabricClientDispatch: callbacks executed
    */
   protected async handleEvents(
-    ctxArg?: FabricClientContext
+    ctxArg?: FabricClientContext,
+    generation: number = this.currentGeneration()
   ): Promise<void> {
-    if (!this.listeningStack)
+    const stack = this.listeningStack;
+    if (!stack)
       throw new InternalError(
         `Event stack not initialized. Ensure that "startListening" is called before attempting this operation.`
       );
 
-    // This method runs detached from `initialize()`: a late stream can still
-    // iterate after the last observer left. `Adapter.unObserve()` clears
-    // `dispatch.adapter` synchronously, so the stream is ignored instead of
-    // rejecting with an unhandled error.
     if (!this.adapter || !this.adapter.config) {
       this.log
         .for(this.handleEvents)
@@ -217,49 +242,76 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
       return;
     }
 
-    // Captured for the lifetime of the stream: `this.adapter` is cleared when
-    // the last observer leaves and must not be dereferenced afterwards.
     const { chaincodeName, channel, mspEventOnly, mspId } =
       this.adapter.config;
-    const ctx =
-      ctxArg ||
-      (await this.adapter.context(
-        OperationKeys.READ,
-        {
-          correlationId: chaincodeName,
-        },
-        (this.models && this.models[0]) || (Model as unknown as Constructor)
-      ));
-    if (!this.adapter) return;
     const log = this.log.for(this.handleEvents);
+    const isCurrent = () =>
+      !this.isSuperseded(generation) &&
+      this.listeningStack === stack &&
+      !!this.adapter;
 
     log.info(
       `Listening for incoming events on chaincode "${chaincodeName}" on channel "${channel}"...`
     );
 
     try {
-      for await (const evt of this.listeningStack) {
-        if (!this.adapter) break;
-        const { table, event, owner } = parseEventName(evt.eventName);
-        if (mspEventOnly && owner && owner !== mspId) continue;
-        const payload: { id: string; result?: any } = this.parsePayload(
-          evt.payload
-        );
+      for await (const evt of stack) {
+        if (!isCurrent()) break;
         try {
-          const targetModel = table
-            ? Model.get(table)
-            : Model.get(this.models[0].name);
-          const modelRef = targetModel ?? (table || this.models[0]?.name);
-          const observerArgs = payload.result ? [payload.result, ctx] : [ctx];
+          const { table, event, owner } = parseEventName(evt.eventName);
+          if (mspEventOnly && owner && owner !== mspId) continue;
+          const model = this.resolveEventModel(table);
+          if (!table && !model) {
+            log.debug(
+              `Ignoring Fabric event without a known model: ${evt.eventName}`
+            );
+            continue;
+          }
+          const payload = this.parsePayload(evt.payload);
+          const adapter = this.adapter;
+          if (!adapter || !isCurrent()) break;
+          let eventCtx = ctxArg;
+          if (!eventCtx) {
+            const contextModel = (model ??
+              this.models?.[0]) as Constructor<any>;
+            eventCtx = await adapter.context(
+              event as any,
+              { correlationId: chaincodeName },
+              contextModel
+            );
+            if (!isCurrent()) break;
+          }
+          const context = eventCtx as FabricClientContext;
+          let result = payload.result;
+          if (
+            model &&
+            this.isSegregatedModel(model) &&
+            event !== OperationKeys.DELETE &&
+            event !== BulkCrudOperationKeys.DELETE_ALL
+          ) {
+            try {
+              result = Array.isArray(payload.id)
+                ? await adapter.readAll(model, payload.id, context)
+                : await adapter.read(model, payload.id, context);
+            } catch (e: unknown) {
+              log.debug(
+                `Could not resolve ${event} event payload for ${table ?? model.name}: ${e}`
+              );
+            }
+          }
+          if (!isCurrent()) break;
+          const modelRef = (model ?? table) as Constructor | string;
+          const observerArgs =
+            result !== undefined ? [result, context] : [context];
           await this.updateObservers(
-            modelRef as Constructor | string,
+            modelRef,
             event,
-            payload.id as string,
+            payload.id,
             ...(observerArgs as ContextualArgs<any>)
           );
         } catch (e: unknown) {
           log.error(
-            `Failed update observables for table ${table} event ${event} id: ${payload.id}: ${e}`
+            `Failed update observables for event ${evt?.eventName}: ${e}`
           );
         }
       }
@@ -267,167 +319,126 @@ export class FabricClientDispatch extends Dispatch<FabricClientAdapter> {
       log.error(
         `Failed to read event for chaincode "${chaincodeName}" on channel "${channel}": ${e}`
       );
-      if (this.adapter) await this.close(ctx);
+      if (isCurrent())
+        await this.close(
+          ...((ctxArg ? [ctxArg] : []) as unknown as ContextualArgs<FabricClientContext>)
+        );
+    }
+  }
+
+  private resolveEventModel(
+    table?: string
+  ): Constructor<any> | undefined {
+    if (!table) return undefined;
+    const registered = Model.get(table);
+    if (registered) return registered as unknown as Constructor<any>;
+    const match = (models: Constructor<any>[]) =>
+      models.find((model) => {
+        try {
+          return model?.name === table || Model.tableName(model) === table;
+        } catch {
+          return false;
+        }
+      });
+    const current = match((this.models || []) as Constructor<any>[]);
+    if (current) return current;
+    try {
+      return match(Adapter.models(FabricFlavour) as Constructor<any>[]);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private isSegregatedModel(model: Constructor<any>): boolean {
+    const anyModel = Model as any;
+    try {
+      if (
+        typeof anyModel.isPrivate === "function" &&
+        anyModel.isPrivate(model)
+      )
+        return true;
+      if (
+        typeof anyModel.isShared === "function" &&
+        anyModel.isShared(model)
+      )
+        return true;
+      return !!Model.isTransient(model);
+    } catch {
+      return false;
     }
   }
 
   /**
    * @description Initializes the event listener
-   * @summary Sets up event dispatching for the observed adapter. When
-   * `syntheticEvents` is true (the default) no gateway connection is opened;
-   * instead every CRUD operation is wrapped with a Proxy that fires
-   * `updateObservers` for **all** models. When `syntheticEvents` is false the
-   * existing gateway-based chaincode-event subscription is established and the
-   * local Proxy fallback is limited to fully-segregated (transient) models only.
+   * @summary Opens a real Fabric Gateway chaincode-event subscription for the observed adapter's configured channel and chaincode, stores the gateway and listener stack, marks the dispatch initialized and starts `handleEvents` for the current session generation. Superseded generations close the newly created gateway/listener stack and exit without starting the stream. Synthetic proxy-based event emission is no longer supported.
    * @return {Promise<void>} Promise that resolves when initialization is complete
+   * @throws {InternalError} When no adapter or config has been observed
+   * @throws {Error} Propagates gateway or chaincode-event subscription failures after closing the gateway
    */
   protected override async initialize(): Promise<void> {
     if (!this.adapter)
       throw new InternalError(`No adapter or config observed for dispatch`);
+    if (this.initialized || this.listeningStack) return;
 
-    // A close() (last observer leaving, shutdown) can supersede this start
-    // while the gateway connection below is being established. Capture the
-    // session and adapter/config so nothing is read from a cleared adapter.
     const generation = this.currentGeneration();
     const adapter = this.adapter;
     const config = adapter.config as PeerConfig;
-    const syntheticEvents = config.syntheticEvents !== false;
-
-    if (!syntheticEvents) {
-      // Gateway-based chaincode-event subscription (non-synthetic path)
-      const context = await adapter.context(
-        "dispatch",
-        {
-          correlationId: config.chaincodeName,
-        },
-        Model as any
-      );
-      if (this.isSuperseded(generation) || !this.adapter) return;
-      const { ctx } = this.logCtx([context], this.initialize);
-      const gateway = await FabricClientAdapter.getGateway(
-        ctx,
-        config,
-        this.client
-      );
-      if (this.isSuperseded(generation) || !this.adapter) {
-        try {
-          await (gateway as { close?: () => void }).close?.();
-        } catch {
-          // best effort: the session was abandoned
-        }
-        return;
+    const context = await adapter.context(
+      "dispatch",
+      {
+        correlationId: config.chaincodeName,
+      },
+      (this.models && this.models[0]) as any
+    );
+    if (this.isSuperseded(generation) || !this.adapter) return;
+    const { ctx } = this.logCtx([context], this.initialize);
+    const gateway = await FabricClientAdapter.getGateway(
+      ctx,
+      config,
+      this.client
+    );
+    if (this.isSuperseded(generation) || !this.adapter) {
+      try {
+        gateway.close();
+      } catch (e: unknown) {
+        void e;
       }
+      return;
+    }
+    try {
       const network = gateway.getNetwork(config.channel);
       const listeningStack = await network.getChaincodeEvents(
         config.chaincodeName
       );
       if (this.isSuperseded(generation) || !this.adapter) {
         try {
-          await (listeningStack as { close?: () => void }).close?.();
-        } catch {
-          // best effort: the session was abandoned
+          await listeningStack.close();
+        } catch (e: unknown) {
+          void e;
+        }
+        try {
+          gateway.close();
+        } catch (e: unknown) {
+          void e;
         }
         return;
       }
+      this.gateway = gateway;
       this.listeningStack = listeningStack;
-      void this.handleEvents(ctx).catch((e: unknown) =>
+      this.initialized = true;
+      void this.handleEvents(undefined, generation).catch((e: unknown) =>
         this.log
           .for(this.handleEvents)
           .error(`Failed to process chaincode events: ${e}`)
       );
+    } catch (e: unknown) {
+      try {
+        gateway.close();
+      } catch (err: unknown) {
+        void err;
+      }
+      throw e;
     }
-
-    // Proxy CRUD methods.
-    // • syntheticEvents = true  → notify for ALL models (replaces gateway events entirely)
-    // • syntheticEvents = false → notify only for fully-segregated (transient) models
-    //   (the gateway subscription handles public models)
-    (
-      [
-        OperationKeys.CREATE,
-        OperationKeys.UPDATE,
-        OperationKeys.DELETE,
-        BulkCrudOperationKeys.CREATE_ALL,
-        BulkCrudOperationKeys.UPDATE_ALL,
-        BulkCrudOperationKeys.DELETE_ALL,
-      ] as (keyof Adapter<any, any, any, any>)[]
-    ).forEach((toWrap) => {
-      if (!this.adapter)
-        throw new InternalError(
-          `No adapter provided for the fallback of fully segregated models`
-        );
-      if (!this.adapter[toWrap])
-        throw new InternalError(
-          `Method ${toWrap} not found in ${this.adapter.alias} adapter to bind Observables Dispatch`
-        );
-
-      let descriptor = Object.getOwnPropertyDescriptor(this.adapter, toWrap);
-      let proto: any = this.adapter;
-      while (!descriptor && proto !== Object.prototype) {
-        proto = Object.getPrototypeOf(proto);
-        descriptor = Object.getOwnPropertyDescriptor(proto, toWrap);
-      }
-
-      if (!descriptor || !descriptor.writable) {
-        this.log.error(
-          `Could not find method ${toWrap} to bind Observables Dispatch`
-        );
-        return;
-      }
-      function bulkToSingle(method: string) {
-        switch (method) {
-          case BulkCrudOperationKeys.CREATE_ALL:
-            return OperationKeys.CREATE;
-          case BulkCrudOperationKeys.UPDATE_ALL:
-            return OperationKeys.UPDATE;
-          case BulkCrudOperationKeys.DELETE_ALL:
-            return OperationKeys.DELETE;
-          default:
-            return method;
-        }
-      }
-
-      // @ts-expect-error because there are read only properties
-      this.adapter[toWrap] = new Proxy(this.adapter[toWrap], {
-        apply: async (
-          target: any,
-          thisArg: FabricClientAdapter,
-          argArray: any[]
-        ) => {
-          // Run the original method unchanged so transient data is preserved
-          const result = await target.apply(thisArg, argArray);
-
-          const clazz: Constructor<any> = argArray[0];
-          // When syntheticEvents is false, public models emit a chaincode event
-          // on the contract side; skip the local fallback to avoid
-          // double-notification. When syntheticEvents is true we handle all models.
-          if (!syntheticEvents && !Model.isTransient(clazz)) return result;
-
-          // Context is always the last element of argArray
-          const { log, ctxArgs, ctx } = thisArg["logCtx"](
-            argArray.slice(argArray.length - 1),
-            target
-          );
-          const ids = argArray[1];
-          const resultArgs: any[] = [clazz, bulkToSingle(toWrap), ids];
-
-          if (ctx.getOrUndefined("observeFullResult")) {
-            resultArgs.push(result);
-          }
-          this.updateObservers(
-            resultArgs[0],
-            resultArgs[1],
-            resultArgs[2],
-            ...resultArgs.slice(3),
-            ...(ctxArgs as ContextualArgs<FabricClientContext>)
-          ).catch((e: unknown) =>
-            log.error(
-              `Failed to dispatch observer refresh for ${toWrap} on ${clazz.name || clazz} for ${ids}: ${e}`
-            )
-          );
-          return result;
-        },
-      });
-    });
   }
 }
 

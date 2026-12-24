@@ -35,6 +35,12 @@ function uuidSeed(m: Audit, ...args: ContextualArgs<any>) {
   }
 }
 
+/**
+ * @description Public audit log model
+ * @summary Logs user activity for auditing purposes in the `public_audit` table. Update and delete operations are blocked; the primary key is a deterministic uuid seeded from the audited model, action, user, transaction and diffs.
+ * @class Audit
+ * @extends {BaseModel}
+ */
 @description("Logs user activity for auditing purposes.")
 @BlockOperations([
   // OperationKeys.CREATE,
@@ -42,7 +48,7 @@ function uuidSeed(m: Audit, ...args: ContextualArgs<any>) {
   OperationKeys.DELETE,
 ])
 @uses(FabricFlavour)
-@table("audit")
+@table("public_audit")
 @model()
 export class Audit extends BaseModel {
   @pk()

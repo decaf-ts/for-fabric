@@ -87,7 +87,7 @@ function ensureCrossOrgTls(): void {
         `docker exec ${org.peerContainer} sh -c "cat /etc/hyperledger/fabric/tls/msp/tlsintermediatecerts/*.pem /etc/hyperledger/fabric/tls/msp/tlscacerts/*.pem"`,
         { encoding: "utf8", maxBuffer: 1 << 20 }
       );
-      const tmp = path.join("/tmp", "opencode", `${org.name}-tls.pem`);
+      const tmp = path.join(__dirname, "..", "infrastructure", "tmp", `${org.name}-tls.pem`);
       fs.mkdirSync(path.dirname(tmp), { recursive: true });
       fs.writeFileSync(tmp, chain);
       execSync(`docker cp ${tmp} ${target.peerContainer}:${dest}`);

@@ -187,16 +187,27 @@ export class FabricEnrollmentService extends LoggedClass {
     return this.ca;
   }
 
-  protected async Client(): Promise<{ newCertificateService: any }> {
+  /**
+   * @description Returns the Fabric CA client for the configured CA
+   * @summary Lazily creates and caches the FabricCAServices instance returned by {@link CA}.
+   * @return {Promise<FabricCAServices>} The cached Fabric CA client
+   */
+  protected async Client(): Promise<FabricCAServices> {
     if (this.client) return this.client;
-    const ca = await this.CA();
-    this.client = (ca as any)["_FabricCAServices"];
+    this.client = await this.CA();
     return this.client;
   }
 
+  /**
+   * @description Returns the certificate service of the CA client
+   * @summary Lazily creates and caches the certificate service from the Fabric CAServices client.
+   * @return {Promise<any>} The CA certificate service
+   */
   protected async Certificate() {
     if (!this.certificateService)
-      this.certificateService = (await this.Client()).newCertificateService();
+      this.certificateService = (
+        (await this.Client()) as any
+      ).newCertificateService();
     return this.certificateService;
   }
 
@@ -283,9 +294,12 @@ export class FabricEnrollmentService extends LoggedClass {
     log.debug(`Retrieving Affiliations under CA ${this.caConfig.caName}`);
     const response = (await affiliationService.getAll(await this.User()))
       .result;
-    log.debug(
-      `Found ${response.a.length} Affiliations: ${JSON.stringify(response)}`
-    );
+    const affiliations: any =
+      (response as any)?.affiliations ?? (response as any)?.a ?? {};
+    const count = Array.isArray(affiliations)
+      ? affiliations.length
+      : Object.keys(affiliations || {}).length;
+    log.debug(`Found ${count} Affiliations: ${JSON.stringify(response)}`);
     return response;
   }
 

@@ -2136,8 +2136,18 @@ describe("Onboard Partner", () => {
         fs.mkdirSync(outDir, { recursive: true });
 
         execSync(
+          `node ${fabricCliFile} extract-indexes ` +
+            `--folder ./lib/cjs/contract/models ` +
+            `--outDir ${outDir}`,
+          {
+            cwd: repoRoot,
+            stdio: "inherit",
+          }
+        );
+
+        execSync(
           `node ${fabricCliFile} extract-collections ` +
-            `--folder ./lib/cjs/contract/trackedModels ` +
+            `--folder ./lib/cjs/contract/models ` +
             `--outDir ${outDir} ` +
             `--mspIds '${JSON.stringify(mspIds)}' ` +
             `--mainMspId ${mainMspId}`,
@@ -2743,7 +2753,7 @@ describe("Onboard Partner", () => {
               `docker exec ${endorser.address} sh -c "cat /etc/hyperledger/fabric/tls/msp/tlsintermediatecerts/*.pem /etc/hyperledger/fabric/tls/msp/tlscacerts/*.pem"`,
               { encoding: "utf8", maxBuffer: 1 << 20 }
             );
-            const tmp = path.join("/tmp", "opencode", `${endorser.org}-tls.pem`);
+            const tmp = path.join(__dirname, "tmp", `${endorser.org}-tls.pem`);
             fs.mkdirSync(path.dirname(tmp), { recursive: true });
             fs.writeFileSync(tmp, chain);
             await orchestrator.copyToAndFromContainer(committer, tmp, root);
@@ -2767,7 +2777,7 @@ describe("Onboard Partner", () => {
           )
           .setPeerAddresses(peerAddresses)
           .setPeerTLSRoots(peerTLSRoots)
-          .build();
+          .build() + " --waitForEventTimeout 180s";
 
         logger.info(`Running command: ${command}`);
 

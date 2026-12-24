@@ -17,6 +17,8 @@ import {
   ContextualArgs,
   DirectionLimitOffset,
   EventIds,
+  ForbiddenError,
+  isOperationBlocked,
   MaybeContextualArg,
   MethodOrOperation,
   Observer,
@@ -35,6 +37,7 @@ import { Constructor } from "@decaf-ts/decoration";
 import { FabricContractContext } from "../ContractContext";
 import {
   BulkCrudOperationKeys,
+  InternalError,
   OperationKeys,
   PrimaryKeyType,
   SerializationError,
@@ -45,56 +48,73 @@ import {
   MissingContextError,
 } from "../../shared/index";
 import { extractMspId } from "../../shared/decorators";
+import { mspIdMatches } from "../../shared/msp";
 import { PACKAGE_NAME, VERSION } from "../../version";
+import { withFabricEventScope } from "../FabricEventScope";
 
 FabricObject()(Date);
+
+const CONTRACT_EVENT_DISPATCH_OBSERVER = {
+  async refresh(): Promise<void> {}
+};
+
+const CONTRACT_EVENT_BY_METHOD: Record<string, string> = {
+  create: OperationKeys.CREATE,
+  createAll: OperationKeys.CREATE,
+  update: OperationKeys.UPDATE,
+  updateAll: OperationKeys.UPDATE,
+  delete: OperationKeys.DELETE,
+  deleteAll: OperationKeys.DELETE,
+};
 /**
  * @description Base contract class for CRUD operations in Fabric chaincode
- * @summary Provides standard create, read, update, and delete operations for models in Fabric chaincode
+ * @summary Provides standard create, read, update, and delete operations for models in Fabric chaincode. Enforces model `@BlockOperations` on CRUD/bulk methods, runs mutations inside a deterministic Fabric event scope so one event is emitted per transaction, and returns only public model fields (plus primary key) from mutation results.
  * @template M - Type extending Model
  * @class FabricCrudContract
  * @extends {Contract}
  * @example
  * ```typescript
- * // Define a model
- * @table('assets')
- * class Asset extends Model {
- *   @id()
- *   id: string;
+ * import { Model, model } from "@decaf-ts/decorator-validation";
+ * import { column, pk, table } from "@decaf-ts/core";
  *
- *   @property()
- *   data: string;
+ * @uses(FabricFlavour)
+ * @table("assets")
+ * @model()
+ * class Asset extends Model {
+ *   @pk()
+ *   id!: string;
+ *
+ *   @column()
+ *   data!: string;
  * }
  *
- * // Create a contract that extends FabricCrudContract
  * export class AssetContract extends FabricCrudContract<Asset> {
  *   constructor() {
- *     super('AssetContract', Asset);
- *   }
- *
- *   // Add custom methods as needed
- *   async getAssetHistory(ctx: Context, id: string): Promise<any[]> {
- *     // Custom implementation
+ *     super("AssetContract", Asset);
  *   }
  * }
  * ```
  * @mermaid
  * sequenceDiagram
+ *   autonumber
  *   participant Client
  *   participant Contract
+ *   participant Scope as FabricEventScope
  *   participant Repository
  *   participant Adapter
  *   participant StateDB
  *
  *   Client->>Contract: create(ctx, model)
- *   Contract->>Repository: repository(ctx)
+ *   Contract->>Contract: assertOperationAllowed(CREATE)
+ *   Contract->>Scope: withEventScope(stub, preferred table/event)
  *   Contract->>Repository: create(model, ctx)
  *   Repository->>Adapter: create(tableName, id, record, transient, ctx)
  *   Adapter->>StateDB: putState(id, serializedData)
  *   StateDB-->>Adapter: Success
  *   Adapter-->>Repository: record
  *   Repository-->>Contract: model
- *   Contract-->>Client: model
+ *   Scope->>StateDB: setEvent(winner) at transaction end
+ *   Contract-->>Client: public model
  */
 export abstract class FabricCrudContract<M extends Model>
   extends Contract
@@ -121,21 +141,26 @@ export abstract class FabricCrudContract<M extends Model>
 
   private _repo?: FabricContractRepository<M>;
 
+  /**
+   * @description The repository bound to this contract's model
+   * @summary Lazily resolves the repository for the contract model and registers an internal event-dispatch observer so deployed contracts activate native contract event emission. Duplicate observer registration is tolerated.
+   * @return {FabricContractRepository<M>} The contract repository
+   */
   protected get repo() {
     if (!this._repo) {
       this._repo = Repository.forModel(this.clazz);
-      // try {
-      //   this.repo.observe(this);
-      // } catch (err: unknown) {
-      //   if (
-      //     err instanceof InternalError &&
-      //     err.message.includes("Observer already registered")
-      //   ) {
-      //     // already registered observer; ignore duplicate registration (during tests)
-      //   } else {
-      //     throw err;
-      //   }
-      // }
+      try {
+        this._repo.observe(CONTRACT_EVENT_DISPATCH_OBSERVER);
+      } catch (err: unknown) {
+        if (
+          !(
+            err instanceof InternalError &&
+            err.message.includes("Observer already registered")
+          )
+        ) {
+          throw err;
+        }
+      }
     }
     return this._repo;
   }
@@ -153,6 +178,15 @@ export abstract class FabricCrudContract<M extends Model>
     super(name);
   }
 
+  /**
+   * @description Observer callback invoked by the repository event pipeline
+   * @summary Logs the event notification. Observable dispatch is wired separately; registering this observer is what kickstarts native contract event emission for the model repository.
+   * @param {Constructor<M> | string} table - The model constructor or table name
+   * @param {AllOperationKeys} event - The operation key
+   * @param {EventIds} id - The event identifier or identifiers
+   * @param {...ContextualArgs<FabricContractContext>} args - Contextual arguments
+   * @return {Promise<void>} Promise that resolves immediately
+   */
   async refresh(
     table: Constructor<M> | string,
     event: AllOperationKeys,
@@ -162,6 +196,52 @@ export abstract class FabricCrudContract<M extends Model>
     const { log } = this.logCtx(args, this.refresh);
     log.verbose(`Pushing ${event} event on table ${table}, id(s) ${id}`);
     // do nothing. all we needed was an observer to kickstart the process
+  }
+
+  /**
+   * @description Runs a callback inside the contract's deterministic event scope
+   * @summary Creates a Fabric event scope keyed by the context stub with the contract model table as preferred table and the supplied operation as preferred event, so the transaction flushes a single deterministic chaincode event.
+   * @template T - The callback return type
+   * @param {Ctx | FabricContractContext | undefined} ctx - The chaincode context supplying the stub
+   * @param {string | undefined} event - Preferred operation key for event selection
+   * @param {function(): Promise<T>} fn - Callback executed within the scope
+   * @return {Promise<T>} The callback result
+   */
+  protected async withEventScope<T>(
+    ctx: Ctx | FabricContractContext | undefined,
+    event: string | undefined,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    const stub = ctx ? ((ctx as any).stub as any) : undefined;
+    return await withFabricEventScope(
+      stub,
+      {
+        preferredTable: Model.tableName(this.clazz),
+        preferredEvent: event,
+      },
+      fn
+    );
+  }
+
+  /**
+   * @description Wraps transaction execution in the contract event scope
+   * @summary Derives the preferred operation from the transaction method name (`create`/`createAll`/`update`/`updateAll`/`delete`/`deleteAll`) and runs the base transaction around-hook inside {@link withEventScope}.
+   * @param {Ctx} ctx - The Fabric chaincode transaction context
+   * @param {unknown} fn - The transaction callback function or method name
+   * @param {any} parameters - The transaction parameters
+   * @return {Promise<void>} Promise that resolves when the transaction completes
+   */
+  override async aroundTransaction(
+    ctx: Ctx,
+    fn: unknown,
+    parameters: any
+  ): Promise<void> {
+    const methodName =
+      typeof fn === "string" ? fn : (fn as { name?: string } | undefined)?.name;
+    const event = methodName ? CONTRACT_EVENT_BY_METHOD[methodName] : undefined;
+    return (await this.withEventScope(ctx, event, async () =>
+      super.aroundTransaction(ctx, fn as never, parameters)
+    )) as void;
   }
 
   async listBy(
@@ -349,17 +429,23 @@ export abstract class FabricCrudContract<M extends Model>
 
   /**
    * @description Creates a single model in the state database
-   * @summary Delegates to the repository's create method
+   * @summary Enforces `@BlockOperations` for create, merges transient data, creates the model through the repository inside the deterministic event scope and returns the public projection of the created model.
    * @param {Ctx} ctx - The Fabric chaincode context
-   * @param {M} model - The model to create
+   * @param {string | M} model - The model instance or serialized model JSON
    * @param {...any[]} args - Additional arguments
-   * @return {Promise<M>} Promise resolving to the created model
+   * @return {Promise<string | M>} Promise resolving to the created public model
+   * @throws {ForbiddenError} When create is blocked by `@BlockOperations`
+   * @throws {AuthorizationError} When the caller is not allowed to write mirrored data
    */
   async create(
     context: Ctx | FabricContractContext,
     model: string | M,
     ...args: any[]
   ): Promise<string | M> {
+    this.assertOperationAllowed(
+      OperationKeys.CREATE,
+      BulkCrudOperationKeys.CREATE_ALL
+    );
     if (typeof model === "string") model = this.deserialize<M>(model) as M;
     const { log, ctxArgs, ctx } = (
       await this.logCtx(
@@ -368,52 +454,58 @@ export abstract class FabricCrudContract<M extends Model>
         true
       )
     ).for(this.create);
-    this.ensureMirrorWritePermissions(ctx);
-    log.info(`CONTRACT CREATE, ${ctxArgs}`);
+    return await this.withEventScope(ctx, OperationKeys.CREATE, async () => {
+      this.ensureMirrorWritePermissions(ctx);
+      log.info(`CONTRACT CREATE, ${ctxArgs}`);
 
-    log.info(`Creating model: ${JSON.stringify(model)}`);
+      log.info(`Creating model: ${JSON.stringify(model)}`);
 
-    const transient = this.getTransientData(ctx);
+      const transient = this.getTransientData(ctx);
 
-    log.info(`Merging transient data...`);
-    model = Model.merge(model, transient, this.clazz) as M;
+      log.info(`Merging transient data...`);
+      model = Model.merge(model, transient, this.clazz) as M;
 
-    try {
-      log.info(
-        `CREATE materialized model for ${this.clazz.name}: ${JSON.stringify(
-          model
-        )}`
-      );
-      log.info(
-        `CREATE materialized pk for ${this.clazz.name}: ${String(
-          Model.pk(model as M, true)
-        )}`
-      );
-    } catch (e) {
-      log.warn(
-        `CREATE materialized model logging failed for ${this.clazz.name}: ${e}`
-      );
-    }
+      try {
+        log.info(
+          `CREATE materialized model for ${this.clazz.name}: ${JSON.stringify(
+            model
+          )}`
+        );
+        log.info(
+          `CREATE materialized pk for ${this.clazz.name}: ${String(
+            Model.pk(model as M, true)
+          )}`
+        );
+      } catch (e) {
+        log.warn(
+          `CREATE materialized model logging failed for ${this.clazz.name}: ${e}`
+        );
+      }
 
-    const created = await this.repo.create(model, ...ctxArgs);
+      const created = await this.repo.create(model, ...ctxArgs);
 
-    const result = new this.clazz(Model.segregate(created).model);
-    return result;
+      return this.toPublicResult(created);
+    });
   }
 
   /**
    * @description Reads a single model from the state database
-   * @summary Delegates to the repository's read method
+   * @summary Enforces `@BlockOperations` for read and delegates to the repository's read method.
    * @param {Ctx} ctx - The Fabric chaincode context
-   * @param {string | number} key - The key of the model to read
+   * @param {PrimaryKeyType | string} key - The key of the model to read
    * @param {...any[]} args - Additional arguments
-   * @return {Promise<M>} Promise resolving to the retrieved model
+   * @return {Promise<M | string>} Promise resolving to the retrieved model
+   * @throws {ForbiddenError} When read is blocked by `@BlockOperations`
    */
   async read(
     ctx: Ctx | FabricContractContext,
     key: PrimaryKeyType | string,
     ...args: any[]
   ): Promise<M | string> {
+    this.assertOperationAllowed(
+      OperationKeys.READ,
+      BulkCrudOperationKeys.READ_ALL
+    );
     const { log, ctxArgs } = (
       await this.logCtx([...args, ctx], OperationKeys.READ, true)
     ).for(this.create);
@@ -461,17 +553,23 @@ export abstract class FabricCrudContract<M extends Model>
 
   /**
    * @description Updates a single model in the state database
-   * @summary Delegates to the repository's update method
+   * @summary Enforces `@BlockOperations` for update, merges transient data, updates the model through the repository inside the deterministic event scope and returns the public projection of the updated model.
    * @param {Ctx} ctx - The Fabric chaincode context
-   * @param {M} model - The model to update
+   * @param {string | M} model - The model instance or serialized model JSON
    * @param {...any[]} args - Additional arguments
-   * @return {Promise<M>} Promise resolving to the updated model
+   * @return {Promise<string | M>} Promise resolving to the updated public model
+   * @throws {ForbiddenError} When update is blocked by `@BlockOperations`
+   * @throws {AuthorizationError} When the caller is not allowed to write mirrored data
    */
   async update(
     context: Ctx | FabricContractContext,
     model: string | M,
     ...args: any[]
   ): Promise<string | M> {
+    this.assertOperationAllowed(
+      OperationKeys.UPDATE,
+      BulkCrudOperationKeys.UPDATE_ALL
+    );
     if (typeof model === "string") model = this.deserialize<M>(model) as M;
 
     const { log, ctxArgs, ctx } = (
@@ -481,32 +579,39 @@ export abstract class FabricCrudContract<M extends Model>
         true
       )
     ).for(this.update);
-    this.ensureMirrorWritePermissions(ctx);
+    return await this.withEventScope(ctx, OperationKeys.UPDATE, async () => {
+      this.ensureMirrorWritePermissions(ctx);
 
-    log.info(`Updating model: ${JSON.stringify(model)}`);
+      log.info(`Updating model: ${JSON.stringify(model)}`);
 
-    const transient = this.getTransientData(ctx);
+      const transient = this.getTransientData(ctx);
 
-    log.info(`Merging transient data...`);
-    model = Model.merge(model, transient, this.clazz) as M;
-    const updated = await this.repo.update(model, ...ctxArgs);
-    const result = new this.clazz(Model.segregate(updated).model);
-    return result;
+      log.info(`Merging transient data...`);
+      model = Model.merge(model, transient, this.clazz) as M;
+      const updated = await this.repo.update(model, ...ctxArgs);
+      return this.toPublicResult(updated);
+    });
   }
 
   /**
    * @description Deletes a single model from the state database
-   * @summary Delegates to the repository's delete method
+   * @summary Enforces `@BlockOperations` for delete and removes the model through the repository inside the deterministic event scope.
    * @param {Ctx} ctx - The Fabric chaincode context
-   * @param {string | number} key - The key of the model to delete
+   * @param {PrimaryKeyType | string} key - The key of the model to delete
    * @param {...any[]} args - Additional arguments
-   * @return {Promise<M>} Promise resolving to the deleted model
+   * @return {Promise<M | string>} Promise resolving to the deleted model
+   * @throws {ForbiddenError} When delete is blocked by `@BlockOperations`
+   * @throws {AuthorizationError} When the caller is not allowed to write mirrored data
    */
   async delete(
     ctx: Ctx | FabricContractContext,
     key: PrimaryKeyType | string,
     ...args: any[]
   ): Promise<M | string> {
+    this.assertOperationAllowed(
+      OperationKeys.DELETE,
+      BulkCrudOperationKeys.DELETE_ALL
+    );
     const {
       log,
       ctxArgs,
@@ -514,47 +619,69 @@ export abstract class FabricCrudContract<M extends Model>
     } = (await this.logCtx([...args, ctx], OperationKeys.DELETE, true)).for(
       this.delete
     );
-    this.ensureMirrorWritePermissions(fabricCtx);
-    log.info(`deleting entry with pk ${key} `);
-    return this.repo.delete(String(key), ...ctxArgs);
+    return await this.withEventScope(
+      fabricCtx,
+      OperationKeys.DELETE,
+      async () => {
+        this.ensureMirrorWritePermissions(fabricCtx);
+        log.info(`deleting entry with pk ${key} `);
+        return this.repo.delete(String(key), ...ctxArgs);
+      }
+    );
   }
 
   /**
    * @description Deletes multiple models from the state database
-   * @summary Delegates to the repository's deleteAll method
-   * @param {string[] | number[]} keys - The keys of the models to delete
+   * @summary Enforces `@BlockOperations` for bulk delete, deletes through the repository inside the deterministic event scope and returns public projections of the deleted models.
    * @param {Ctx} ctx - The Fabric chaincode context
+   * @param {PrimaryKeyType[] | string} keys - The keys of the models to delete, or their JSON array serialization
    * @param {...any[]} args - Additional arguments
-   * @return {Promise<M[]>} Promise resolving to the deleted models
+   * @return {Promise<M[] | string>} Promise resolving to the deleted public models
+   * @throws {ForbiddenError} When bulk delete is blocked by `@BlockOperations`
+   * @throws {AuthorizationError} When the caller is not allowed to write mirrored data
    */
   async deleteAll(
     ctx: Ctx | FabricContractContext,
     keys: PrimaryKeyType[] | string,
     ...args: any[]
   ): Promise<M[] | string> {
+    this.assertOperationAllowed(
+      OperationKeys.DELETE,
+      BulkCrudOperationKeys.DELETE_ALL
+    );
     if (typeof keys === "string") keys = JSON.parse(keys) as string[];
     const { ctxArgs, ctx: fabricCtx } = (
       await this.logCtx([...args, ctx], BulkCrudOperationKeys.DELETE_ALL, true)
     ).for(this.deleteAll);
-    this.ensureMirrorWritePermissions(fabricCtx);
-    const deleted = await this.repo.deleteAll(keys, ...ctxArgs);
-    const result = deleted.map((c) => new this.clazz(Model.segregate(c).model));
-    return result;
+    return await this.withEventScope(
+      fabricCtx,
+      OperationKeys.DELETE,
+      async () => {
+        this.ensureMirrorWritePermissions(fabricCtx);
+        const deleted = await this.repo.deleteAll(keys, ...ctxArgs);
+        return deleted.map((c) => this.toPublicResult(c));
+      }
+    );
   }
 
   /**
    * @description Reads multiple models from the state database
-   * @summary Delegates to the repository's readAll method
+   * @summary Enforces `@BlockOperations` for bulk read and delegates to the repository's readAll method.
    * @param {Ctx} ctx - The Fabric chaincode context
-   * @param {string[] | number[]} keys - The keys of the models to read
+   * @param {PrimaryKeyType[] | string} keys - The keys of the models to read, or their JSON array serialization
    * @param {...any[]} args - Additional arguments
-   * @return {Promise<M[]>} Promise resolving to the retrieved models
+   * @return {Promise<M[] | string>} Promise resolving to the retrieved models
+   * @throws {ForbiddenError} When bulk read is blocked by `@BlockOperations`
    */
   async readAll(
     ctx: Ctx | FabricContractContext,
     keys: PrimaryKeyType[] | string,
     ...args: any[]
   ): Promise<M[] | string> {
+    this.assertOperationAllowed(
+      OperationKeys.READ,
+      BulkCrudOperationKeys.READ_ALL
+    );
     if (typeof keys === "string") keys = JSON.parse(keys) as string[];
     const { ctxArgs } = (
       await this.logCtx([...args, ctx], BulkCrudOperationKeys.READ_ALL, true)
@@ -564,17 +691,23 @@ export abstract class FabricCrudContract<M extends Model>
 
   /**
    * @description Updates multiple models in the state database
-   * @summary Delegates to the repository's updateAll method
+   * @summary Enforces `@BlockOperations` for bulk update, merges transient data, updates through the repository inside the deterministic event scope and returns public projections of the updated models.
    * @param {Ctx} ctx - The Fabric chaincode context
-   * @param {M[]} models - The models to update
+   * @param {string | M[]} models - The models to update, or their JSON array serialization
    * @param {...any[]} args - Additional arguments
-   * @return {Promise<M[]>} Promise resolving to the updated models
+   * @return {Promise<string | M[]>} Promise resolving to the updated public models
+   * @throws {ForbiddenError} When bulk update is blocked by `@BlockOperations`
+   * @throws {AuthorizationError} When the caller is not allowed to write mirrored data
    */
   async updateAll(
     context: Ctx | FabricContractContext,
     models: string | M[],
     ...args: any[]
   ): Promise<string | M[]> {
+    this.assertOperationAllowed(
+      OperationKeys.UPDATE,
+      BulkCrudOperationKeys.UPDATE_ALL
+    );
     if (typeof models === "string") models = this.deserializeBulkModels(models);
     const { log, ctxArgs, ctx } = (
       await this.logCtx(
@@ -583,24 +716,25 @@ export abstract class FabricCrudContract<M extends Model>
         true
       )
     ).for(this.updateAll);
-    this.ensureMirrorWritePermissions(ctx);
+    return await this.withEventScope(ctx, OperationKeys.UPDATE, async () => {
+      this.ensureMirrorWritePermissions(ctx);
 
-    const transient = this.getTransientData(ctx);
+      const transient = this.getTransientData(ctx);
 
-    log.info(`Merging transient data...`);
-    models = (models as M[]).map((m, i) => {
-      const t = Array.isArray(transient) ? transient[i] : transient;
-      return Model.merge(m, t || {}, this.clazz) as M;
+      log.info(`Merging transient data...`);
+      models = (models as M[]).map((m, i) => {
+        const t = Array.isArray(transient) ? transient[i] : transient;
+        return Model.merge(m, t || {}, this.clazz) as M;
+      });
+
+      log.info(`adding ${models.length} entries to the table`);
+
+      const updated = await this.repo.updateAll(
+        models as unknown as M[],
+        ...ctxArgs
+      );
+      return updated.map((c) => this.toPublicResult(c));
     });
-
-    log.info(`adding ${models.length} entries to the table`);
-
-    const updated = await this.repo.updateAll(
-      models as unknown as M[],
-      ...ctxArgs
-    );
-    const result = updated.map((c) => new this.clazz(Model.segregate(c).model));
-    return result;
   }
 
   /**
@@ -692,17 +826,23 @@ export abstract class FabricCrudContract<M extends Model>
 
   /**
    * @description Creates multiple models in the state database
-   * @summary Delegates to the repository's createAll method
+   * @summary Enforces `@BlockOperations` for bulk create, merges transient data, creates through the repository inside the deterministic event scope and returns public projections of the created models.
    * @param {Ctx} ctx - The Fabric chaincode context
-   * @param {M[]} models - The models to create
+   * @param {string | M[]} models - The models to create, or their JSON array serialization
    * @param {...any[]} args - Additional arguments
-   * @return {Promise<M[]>} Promise resolving to the created models
+   * @return {Promise<string | M[]>} Promise resolving to the created public models
+   * @throws {ForbiddenError} When bulk create is blocked by `@BlockOperations`
+   * @throws {AuthorizationError} When the caller is not allowed to write mirrored data
    */
   async createAll(
     context: Ctx | FabricContractContext,
     models: string | M[],
     ...args: any[]
   ): Promise<string | M[]> {
+    this.assertOperationAllowed(
+      OperationKeys.CREATE,
+      BulkCrudOperationKeys.CREATE_ALL
+    );
     if (typeof models === "string") models = this.deserializeBulkModels(models);
     const { log, ctxArgs, ctx } = (
       await this.logCtx(
@@ -711,24 +851,73 @@ export abstract class FabricCrudContract<M extends Model>
         true
       )
     ).for(this.createAll);
-    this.ensureMirrorWritePermissions(ctx);
+    return await this.withEventScope(ctx, OperationKeys.CREATE, async () => {
+      this.ensureMirrorWritePermissions(ctx);
 
-    const transient = this.getTransientData(ctx);
+      const transient = this.getTransientData(ctx);
 
-    log.info(`Merging transient data...`);
-    models = (models as M[]).map((m, i) => {
-      const t = Array.isArray(transient) ? transient[i] : transient;
-      return Model.merge(m, t || {}, this.clazz) as M;
+      log.info(`Merging transient data...`);
+      models = (models as M[]).map((m, i) => {
+        const t = Array.isArray(transient) ? transient[i] : transient;
+        return Model.merge(m, t || {}, this.clazz) as M;
+      });
+
+      log.info(`adding ${models.length} entries to the table`);
+
+      const created = await this.repo.createAll(
+        models as unknown as M[],
+        ...ctxArgs
+      );
+      return created.map((c) => this.toPublicResult(c));
     });
+  }
 
-    log.info(`adding ${models.length} entries to the table`);
+  /**
+   * @description Projects a model to its public result shape
+   * @summary Segregates the model to its public fields and re-attaches the primary key when segregation omitted it, preserving the primary key in create/update/bulk responses for fully segregated models.
+   * @param {M} model - The full model instance
+   * @return {M} A new model instance containing only public fields plus the primary key
+   */
+  protected toPublicResult(model: M): M {
+    const publicModel = (Model.segregate(model).model || {}) as Record<
+      string,
+      any
+    >;
+    const pk = Model.pk(this.clazz) as keyof M;
+    const pkValue = model[pk];
+    if (
+      publicModel[pk as string] === undefined &&
+      pkValue !== undefined &&
+      pkValue !== null
+    ) {
+      publicModel[pk as string] = pkValue;
+    }
+    return new this.clazz(publicModel);
+  }
 
-    const created = await this.repo.createAll(
-      models as unknown as M[],
-      ...ctxArgs
-    );
-    const result = created.map((c) => new this.clazz(Model.segregate(c).model));
-    return result;
+  /**
+   * @description Verifies that an operation is permitted by model metadata
+   * @summary Checks `@BlockOperations` for the single operation and, when provided, the bulk operation on the contract model class.
+   * @param {string} operation - The single-operation key to check (for example `OperationKeys.CREATE`)
+   * @param {string} [bulkOperation] - Optional bulk-operation key to check
+   * @return {void}
+   * @throws {ForbiddenError} When the operation is blocked by `@BlockOperations`
+   */
+  protected assertOperationAllowed(
+    operation: string,
+    bulkOperation?: string
+  ): void {
+    const clazz = this.clazz as any;
+    const blocked =
+      isOperationBlocked(clazz, operation as any) ||
+      (bulkOperation
+        ? isOperationBlocked(clazz, "bulk" as any, bulkOperation)
+        : false);
+    if (blocked) {
+      throw new ForbiddenError(
+        `Operation "${operation}" is blocked by @BlockOperations for ${this.clazz.name}.`
+      );
+    }
   }
 
   protected ensureMirrorWritePermissions(ctx: FabricContractContext): void {
@@ -740,7 +929,7 @@ export abstract class FabricCrudContract<M extends Model>
     const msp = extractMspId(ctx.identity);
     if (
       msp &&
-      (msp === mirrorMeta.mspId ||
+      (mspIdMatches(msp, mirrorMeta.mspId) ||
         (mirrorMeta.condition && mirrorMeta.condition(msp)))
     ) {
       throw new AuthorizationError(

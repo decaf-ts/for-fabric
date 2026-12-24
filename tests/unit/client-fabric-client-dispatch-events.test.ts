@@ -1,12 +1,47 @@
 import { it } from "@decaf-ts/for-testing";
 import "reflect-metadata";
 
-import { Adapter, Context } from "@decaf-ts/core";
+import { Adapter, BaseModel, column, Context, pk, table } from "@decaf-ts/core";
+import { uses } from "@decaf-ts/decoration";
+import { model, Model, ModelArg } from "@decaf-ts/decorator-validation";
 import type { Client } from "@grpc/grpc-js";
 import { FabricClientAdapter } from "../../src/client/FabricClientAdapter";
 import { FabricClientDispatch } from "../../src/client/FabricClientDispatch";
+import { FabricFlavour } from "../../src/shared/constants";
 import { generateFabricEventName } from "../../src/shared/events";
 import type { PeerConfig } from "../../src/shared/types";
+
+@uses(FabricFlavour)
+@table("dispatch_table_model")
+@model()
+class DispatchTableModel extends BaseModel {
+  @pk()
+  id!: string;
+
+  @column()
+  name?: string;
+
+  constructor(arg?: ModelArg<DispatchTableModel>) {
+    super(arg);
+  }
+}
+
+@uses(FabricFlavour)
+@table("dispatch_second_model")
+@model()
+class DispatchSecondModel extends BaseModel {
+  @pk()
+  id!: string;
+
+  constructor(arg?: ModelArg<DispatchSecondModel>) {
+    super(arg);
+  }
+}
+
+class InlineDispatchModel extends Model {
+  @pk()
+  id!: string;
+}
 
 const createContext = () => {
   const ctx = new Context();
@@ -389,7 +424,7 @@ describe("FabricClientDispatch events", () => {
 
   it("abandons the gateway subscription when closed during startup", async () => {
     const { dispatch } = createDispatch();
-    const adapter = createAdapterStub({ syntheticEvents: false });
+    const adapter = createAdapterStub();
     dispatch["adapter"] = adapter;
     dispatch["models"] = [];
 
@@ -416,4 +451,363 @@ describe("FabricClientDispatch events", () => {
     expect(gateway.getNetwork).not.toHaveBeenCalled();
     expect(gateway.close).toHaveBeenCalled();
   });
+
+  const encode = (value: any) => new TextEncoder().encode(JSON.stringify(value));
+
+  const makeStack = (events: any[]) => ({
+    [Symbol.asyncIterator]: async function* () {
+      for (const event of events) yield event;
+    },
+    close: jest.fn().mockResolvedValue(undefined),
+  });
+
+  const mockPassThroughLogCtx = () => {
+    jest.spyOn(Adapter, "logCtx").mockImplementation((...mockArgs: any[]) => {
+      const userArgs = mockArgs.slice(3);
+      const context = userArgs[userArgs.length - 1];
+      return {
+        log: {
+          for: jest.fn().mockReturnThis(),
+          clear: jest.fn().mockReturnThis(),
+          info: jest.fn(),
+          error: jest.fn(),
+          verbose: jest.fn(),
+          debug: jest.fn(),
+        },
+        ctx: context,
+        ctxArgs: userArgs,
+        for: jest.fn().mockReturnThis(),
+      } as any;
+    });
+  };
+
+  it("resolves the target model by registered class name", async () => {
+    const { dispatch } = createDispatch();
+    const adapter = createAdapterStub();
+    const ctx = createContext();
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [];
+    dispatch["listeningStack"] = makeStack([
+      {
+        eventName: "DispatchTableModel_create_Org1MSP",
+        payload: encode({ id: "cls-1", result: { id: "cls-1", name: "n" } }),
+      },
+    ]);
+    mockPassThroughLogCtx();
+
+    expect(Model.get("DispatchTableModel")).toBe(DispatchTableModel);
+
+    await (dispatch as any).handleEvents(ctx);
+
+    expect(adapter.refresh).toHaveBeenCalledWith(
+      DispatchTableModel,
+      "create",
+      "cls-1",
+      { id: "cls-1", name: "n" },
+      ctx
+    );
+  });
+
+  it("resolves the target model by @table name from the dispatch model list", async () => {
+    const { dispatch } = createDispatch();
+    const adapter = createAdapterStub();
+    const ctx = createContext();
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [DispatchTableModel];
+    dispatch["listeningStack"] = makeStack([
+      {
+        eventName: "dispatch_table_model_create_Org1MSP",
+        payload: encode({ id: "tbl-1", result: { id: "tbl-1", name: "n" } }),
+      },
+    ]);
+    mockPassThroughLogCtx();
+
+    await (dispatch as any).handleEvents(ctx);
+
+    expect(adapter.refresh).toHaveBeenCalledWith(
+      DispatchTableModel,
+      "create",
+      "tbl-1",
+      { id: "tbl-1", name: "n" },
+      ctx
+    );
+  });
+
+  it("falls back to Adapter.models(FabricFlavour) when resolving by @table name", async () => {
+    const { dispatch } = createDispatch();
+    const adapter = createAdapterStub();
+    const ctx = createContext();
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [];
+    dispatch["listeningStack"] = makeStack([
+      {
+        eventName: "dispatch_table_model_update_Org1MSP",
+        payload: encode({ id: "tbl-2", result: { id: "tbl-2", name: "u" } }),
+      },
+    ]);
+    mockPassThroughLogCtx();
+
+    expect(Adapter.models(FabricFlavour)).toContain(DispatchTableModel);
+
+    await (dispatch as any).handleEvents(ctx);
+
+    expect(adapter.refresh).toHaveBeenCalledWith(
+      DispatchTableModel,
+      "update",
+      "tbl-2",
+      { id: "tbl-2", name: "u" },
+      ctx
+    );
+  });
+
+  it("matches a model in the dispatch model list by class name", async () => {
+    const { dispatch } = createDispatch();
+    const adapter = createAdapterStub();
+    const ctx = createContext();
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [InlineDispatchModel];
+    dispatch["listeningStack"] = makeStack([
+      {
+        eventName: "InlineDispatchModel_create_Org1MSP",
+        payload: encode({ id: "inline-1" }),
+      },
+    ]);
+    mockAdapterLogCtx(ctx);
+
+    await (dispatch as any).handleEvents(ctx);
+
+    expect(adapter.refresh).toHaveBeenCalledWith(
+      InlineDispatchModel,
+      "create",
+      "inline-1",
+      ctx
+    );
+  });
+
+  it("builds a per-event context with the event operation and resolved model", async () => {
+    const { dispatch } = createDispatch();
+    const adapter = createAdapterStub();
+    const createCtx = createContext();
+    const updateCtx = createContext();
+    (adapter.context as jest.Mock).mockImplementation(async (_op, _overrides, model) =>
+      model === DispatchTableModel ? createCtx : updateCtx
+    );
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [DispatchTableModel, DispatchSecondModel];
+    dispatch["listeningStack"] = makeStack([
+      {
+        eventName: "dispatch_table_model_create_Org1MSP",
+        payload: encode({ id: "ctx-1", result: { id: "ctx-1" } }),
+      },
+      {
+        eventName: "dispatch_second_model_update_Org1MSP",
+        payload: encode({ id: "ctx-2", result: { id: "ctx-2" } }),
+      },
+    ]);
+    mockPassThroughLogCtx();
+
+    await (dispatch as any).handleEvents();
+
+    expect(adapter.context).toHaveBeenNthCalledWith(
+      1,
+      "create",
+      { correlationId: "testcc" },
+      DispatchTableModel
+    );
+    expect(adapter.context).toHaveBeenNthCalledWith(
+      2,
+      "update",
+      { correlationId: "testcc" },
+      DispatchSecondModel
+    );
+    expect(adapter.refresh).toHaveBeenNthCalledWith(
+      1,
+      DispatchTableModel,
+      "create",
+      "ctx-1",
+      { id: "ctx-1" },
+      createCtx
+    );
+    expect(adapter.refresh).toHaveBeenNthCalledWith(
+      2,
+      DispatchSecondModel,
+      "update",
+      "ctx-2",
+      { id: "ctx-2" },
+      updateCtx
+    );
+  });
+
+  it("processes events sequentially and preserves stream ordering", async () => {
+    const { dispatch } = createDispatch();
+    const adapter = createAdapterStub();
+    const ctx = createContext();
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [DispatchTableModel];
+    dispatch["listeningStack"] = makeStack([
+      {
+        eventName: "dispatch_table_model_create_Org1MSP",
+        payload: encode({ id: "first" }),
+      },
+      {
+        eventName: "dispatch_table_model_update_Org1MSP",
+        payload: encode({ id: "second" }),
+      },
+    ]);
+    mockPassThroughLogCtx();
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const order: string[] = [];
+    (adapter.refresh as jest.Mock).mockImplementation(
+      async (_model: any, _event: any, id: any) => {
+        order.push(`start:${String(id)}`);
+        if (id === "first") await gate;
+        order.push(`end:${String(id)}`);
+      }
+    );
+
+    const handling = (dispatch as any).handleEvents();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(order).toEqual(["start:first"]);
+
+    release();
+    await handling;
+
+    expect(order).toEqual([
+      "start:first",
+      "end:first",
+      "start:second",
+      "end:second",
+    ]);
+  });
+
+  it("skips unknown events, malformed payloads and per-event errors without killing the stream", async () => {
+    const { dispatch, log } = createDispatch();
+    const adapter = createAdapterStub();
+    const ctx = createContext();
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [DispatchTableModel];
+    dispatch["listeningStack"] = makeStack([
+      {
+        eventName: "garbage",
+        payload: encode({ id: "unknown-1" }),
+      },
+      {
+        eventName: "dispatch_table_model_create_Org1MSP",
+        payload: new TextEncoder().encode("{not valid json"),
+      },
+      {
+        eventName: "dispatch_table_model_create_Org1MSP",
+        payload: encode({ id: "boom" }),
+      },
+      {
+        eventName: "dispatch_table_model_create_Org1MSP",
+        payload: encode({ id: "ok", result: { id: "ok" } }),
+      },
+    ]);
+    mockPassThroughLogCtx();
+    (adapter.refresh as jest.Mock).mockImplementation(
+      async (_model: any, _event: any, id: any) => {
+        if (id === "boom") throw new Error("refresh exploded");
+      }
+    );
+
+    await (dispatch as any).handleEvents();
+
+    expect(adapter.refresh).toHaveBeenCalledTimes(2);
+    expect(adapter.refresh).toHaveBeenNthCalledWith(
+      1,
+      DispatchTableModel,
+      "create",
+      "boom",
+      ctx
+    );
+    expect(adapter.refresh).toHaveBeenNthCalledWith(
+      2,
+      DispatchTableModel,
+      "create",
+      "ok",
+      { id: "ok" },
+      ctx
+    );
+    expect(log.error).toHaveBeenCalled();
+  });
+
+  it("re-subscribes through the observed adapter after observers leave and return", async () => {
+    const adapter = new FabricClientAdapter(
+      {
+        cryptoPath: "/tmp",
+        keyCertOrDirectoryPath: "key",
+        certCertOrDirectoryPath: "cert",
+        tlsCert: "tls",
+        peerEndpoint: "localhost:7051",
+        peerHostAlias: "localhost",
+        chaincodeName: "testcc",
+        mspId: "Org1MSP",
+        channel: "mychannel",
+        evaluateTimeout: 5,
+        endorseTimeout: 15,
+        submitTimeout: 5,
+        commitTimeout: 60,
+      } as PeerConfig,
+      `adapter-lifecycle-${Math.random().toString(36).slice(2)}`
+    );
+    jest.spyOn(adapter, "getClient").mockReturnValue({
+      close: jest.fn(),
+    } as unknown as Client);
+
+    const getChaincodeEventsMock = jest
+      .fn()
+      .mockImplementation(async () => makeStack([]));
+    const gatewayClose = jest.fn();
+    jest.spyOn(FabricClientAdapter, "getGateway").mockImplementation(
+      async () =>
+        ({
+          getNetwork: () => ({
+            getChaincodeEvents: getChaincodeEventsMock,
+          }),
+          close: gatewayClose,
+        }) as any
+    );
+
+    const waitFor = async (predicate: () => boolean) => {
+      for (let i = 0; i < 80; i++) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error("Timed out waiting for dispatch lifecycle state");
+    };
+
+    const observerOne = { refresh: jest.fn().mockResolvedValue(undefined) };
+    const unobserve = adapter.observe(observerOne as any);
+    await waitFor(
+      () =>
+        (adapter as any).dispatch?.initialized === true &&
+        getChaincodeEventsMock.mock.calls.length === 1
+    );
+    expect(gatewayClose).not.toHaveBeenCalled();
+
+    unobserve();
+    await waitFor(() => gatewayClose.mock.calls.length === 1);
+    const firstDispatch = (adapter as any).dispatch;
+    expect(firstDispatch.initialized).toBe(false);
+
+    const observerTwo = { refresh: jest.fn().mockResolvedValue(undefined) };
+    adapter.observe(observerTwo as any);
+    await waitFor(
+      () =>
+        (adapter as any).dispatch?.initialized === true &&
+        getChaincodeEventsMock.mock.calls.length === 2
+    );
+
+    expect(firstDispatch).toBe((adapter as any).dispatch);
+    expect((adapter as any).dispatch.listeningStack).toBeDefined();
+
+    await (adapter as any).dispatch.close();
+  });
+
 });

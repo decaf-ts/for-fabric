@@ -3,11 +3,10 @@ import "reflect-metadata";
 import "../../src/shared/overrides";
 
 import { Adapter, Context } from "@decaf-ts/core";
-import { OperationKeys, BulkCrudOperationKeys } from "@decaf-ts/db-decorators";
 import type { Client } from "@grpc/grpc-js";
-import { Model } from "@decaf-ts/decorator-validation";
 import { FabricClientAdapter } from "../../src/client/FabricClientAdapter";
 import { FabricClientDispatch } from "../../src/client/FabricClientDispatch";
+import { DefaultFabricClientFlags } from "../../src/client/constants";
 import type { PeerConfig } from "../../src/shared/types";
 
 // ---------------------------------------------------------------------------
@@ -42,16 +41,27 @@ const createDispatch = (client?: Client) => {
   return dispatch;
 };
 
-const createAdapterStub = (configOverrides: Partial<PeerConfig> = {}) => {
-  const ctx = makeContext();
+const createAdapterStub = (ctx: Context, configOverrides: Partial<PeerConfig> = {}) => {
+  const createMock = jest.fn();
+  const updateMock = jest.fn();
+  const deleteMock = jest.fn();
+  const createAllMock = jest.fn();
+  const updateAllMock = jest.fn();
+  const deleteAllMock = jest.fn();
+
   const stub = {
     refresh: jest.fn().mockResolvedValue(undefined),
     context: jest.fn().mockResolvedValue(ctx),
+    create: createMock,
+    update: updateMock,
+    delete: deleteMock,
+    createAll: createAllMock,
+    updateAll: updateAllMock,
+    deleteAll: deleteAllMock,
     config: {
       chaincodeName: "testcc",
       channel: "testchannel",
       mspId: "Org1MSP",
-      syntheticEvents: true, // default
       ...configOverrides,
     },
     alias: "stub-adapter",
@@ -70,7 +80,18 @@ const createAdapterStub = (configOverrides: Partial<PeerConfig> = {}) => {
       };
     }),
   } as unknown as FabricClientAdapter;
-  return { stub, ctx };
+  return {
+    stub,
+    ctx,
+    crud: {
+      create: createMock,
+      update: updateMock,
+      delete: deleteMock,
+      createAll: createAllMock,
+      updateAll: updateAllMock,
+      deleteAll: deleteAllMock,
+    },
+  };
 };
 
 const mockStaticLogCtx = (ctx: Context) => {
@@ -85,264 +106,405 @@ const mockStaticLogCtx = (ctx: Context) => {
   });
 };
 
-const mockGetGateway = () => {
-  const listeningStackClose = jest.fn();
-  const getChaincodeEventsMock = jest
-    .fn()
-    .mockResolvedValue({
-      [Symbol.asyncIterator]: async function* () {},
-      close: listeningStackClose,
-    });
+type MockGateway = {
+  getGatewaySpy: jest.SpyInstance;
+  getNetworkMock: jest.Mock;
+  getChaincodeEventsMock: jest.Mock;
+  listeningStackClose: jest.Mock;
+  gatewayClose: jest.Mock;
+};
+
+const mockGetGateway = (): MockGateway => {
+  const listeningStackClose = jest.fn().mockResolvedValue(undefined);
+  const getChaincodeEventsMock = jest.fn().mockImplementation(async () => ({
+    [Symbol.asyncIterator]: async function* () {},
+    close: listeningStackClose,
+  }));
+  const getNetworkMock = jest.fn().mockReturnValue({
+    getChaincodeEvents: getChaincodeEventsMock,
+  });
+  const gatewayClose = jest.fn();
   const getGatewaySpy = jest
     .spyOn(FabricClientAdapter, "getGateway")
     .mockResolvedValue({
-      getNetwork: () => ({ getChaincodeEvents: getChaincodeEventsMock }),
+      getNetwork: getNetworkMock,
+      close: gatewayClose,
     } as any);
-  return { getGatewaySpy, getChaincodeEventsMock, listeningStackClose };
+  return {
+    getGatewaySpy,
+    getNetworkMock,
+    getChaincodeEventsMock,
+    listeningStackClose,
+    gatewayClose,
+  };
 };
 
 // ---------------------------------------------------------------------------
-// Suite 1: syntheticEvents = true (default)
+// Suite 1: FabricClientDispatch always uses the native gateway event stream
 // ---------------------------------------------------------------------------
 
-describe("FabricClientDispatch — syntheticEvents: true (default)", () => {
-  afterEach(() => jest.restoreAllMocks());
-
-  async function initSynthetic(configOverrides: Partial<PeerConfig> = {}) {
-    const { stub: adapter, ctx } = createAdapterStub({
-      syntheticEvents: true,
-      ...configOverrides,
-    });
-    const dispatch = createDispatch();
-
-    const createMock = jest.fn().mockResolvedValue({ id: "x-1" });
-    const updateMock = jest.fn().mockResolvedValue({ id: "x-1" });
-    const deleteMock = jest.fn().mockResolvedValue({ id: "x-1" });
-    const createAllMock = jest.fn().mockResolvedValue([{ id: "x-1" }]);
-    const updateAllMock = jest.fn().mockResolvedValue([{ id: "x-1" }]);
-    const deleteAllMock = jest.fn().mockResolvedValue([{ id: "x-1" }]);
-
-    (adapter as any).create = createMock;
-    (adapter as any).update = updateMock;
-    (adapter as any).delete = deleteMock;
-    (adapter as any).createAll = createAllMock;
-    (adapter as any).updateAll = updateAllMock;
-    (adapter as any).deleteAll = deleteAllMock;
-
-    dispatch["adapter"] = adapter;
-    dispatch["models"] = [];
-
-    jest.spyOn(dispatch as any, "handleEvents").mockResolvedValue(undefined);
-    mockStaticLogCtx(ctx);
-
-    await dispatch["initialize"]();
-    return { dispatch, adapter, ctx };
-  }
-
-  it("does NOT open a gateway connection", async () => {
-    const getGatewaySpy = jest
-      .spyOn(FabricClientAdapter, "getGateway")
-      .mockResolvedValue({} as any);
-
-    await initSynthetic();
-
-    expect(getGatewaySpy).not.toHaveBeenCalled();
-  });
-
-  it("does NOT set a listeningStack", async () => {
-    jest
-      .spyOn(FabricClientAdapter, "getGateway")
-      .mockResolvedValue({} as any);
-
-    const { dispatch } = await initSynthetic();
-
-    expect((dispatch as any).listeningStack).toBeUndefined();
-  });
-
-  it("fires updateObservers for a PUBLIC model (no isTransient guard)", async () => {
-    const { adapter, ctx } = await initSynthetic();
-
-    const PubClass = class extends Model {};
-    jest.spyOn(Model, "isTransient").mockReturnValue(false);
-
-    await (adapter as any).create(PubClass, "p-1", {}, {}, ctx);
-
-    expect(adapter.refresh).toHaveBeenCalledTimes(1);
-    expect(adapter.refresh).toHaveBeenCalledWith(
-      PubClass,
-      OperationKeys.CREATE,
-      "p-1",
-      ctx
-    );
-  });
-
-  it("fires updateObservers for a TRANSIENT model", async () => {
-    const { adapter, ctx } = await initSynthetic();
-
-    const TransClass = class extends Model {};
-    jest.spyOn(Model, "isTransient").mockReturnValue(true);
-
-    await (adapter as any).update(TransClass, "t-1", {}, {}, ctx);
-
-    expect(adapter.refresh).toHaveBeenCalledTimes(1);
-    expect(adapter.refresh).toHaveBeenCalledWith(
-      TransClass,
-      OperationKeys.UPDATE,
-      "t-1",
-      ctx
-    );
-  });
-
-  it("fires updateObservers for DELETE", async () => {
-    const { adapter, ctx } = await initSynthetic();
-
-    const AnyClass = class extends Model {};
-    jest.spyOn(Model, "isTransient").mockReturnValue(false);
-
-    await (adapter as any).delete(AnyClass, "d-1", ctx);
-
-    expect(adapter.refresh).toHaveBeenCalledWith(
-      AnyClass,
-      OperationKeys.DELETE,
-      "d-1",
-      ctx
-    );
-  });
-
-  it("maps createAll → CREATE event", async () => {
-    const { adapter, ctx } = await initSynthetic();
-
-    const AnyClass = class extends Model {};
-    jest.spyOn(Model, "isTransient").mockReturnValue(false);
-
-    await (adapter as any).createAll(AnyClass, ["a", "b"], [{}, {}], {}, ctx);
-
-    expect(adapter.refresh).toHaveBeenCalledWith(
-      AnyClass,
-      OperationKeys.CREATE,
-      ["a", "b"],
-      ctx
-    );
-  });
-
-  it("maps deleteAll → DELETE event", async () => {
-    const { adapter, ctx } = await initSynthetic();
-
-    const AnyClass = class extends Model {};
-    jest.spyOn(Model, "isTransient").mockReturnValue(false);
-
-    await (adapter as any).deleteAll(AnyClass, ["a", "b"], ctx);
-
-    expect(adapter.refresh).toHaveBeenCalledWith(
-      AnyClass,
-      OperationKeys.DELETE,
-      ["a", "b"],
-      ctx
-    );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Suite 2: syntheticEvents = false (gateway path)
-// ---------------------------------------------------------------------------
-
-describe("FabricClientDispatch — syntheticEvents: false (gateway path)", () => {
+describe("FabricClientDispatch — native gateway lifecycle", () => {
   afterEach(() => jest.restoreAllMocks());
 
   async function initGateway() {
-    const { stub: adapter, ctx } = createAdapterStub({
-      syntheticEvents: false,
-    });
+    const ctx = makeContext();
+    const { stub: adapter, crud } = createAdapterStub(ctx);
     const dispatch = createDispatch();
-
-    const createMock = jest.fn().mockResolvedValue({ id: "g-1" });
-    (adapter as any).create = createMock;
-    (adapter as any).update = jest.fn().mockResolvedValue({ id: "g-1" });
-    (adapter as any).delete = jest.fn().mockResolvedValue({ id: "g-1" });
-    (adapter as any).createAll = jest
-      .fn()
-      .mockResolvedValue([{ id: "g-1" }]);
-    (adapter as any).updateAll = jest
-      .fn()
-      .mockResolvedValue([{ id: "g-1" }]);
-    (adapter as any).deleteAll = jest
-      .fn()
-      .mockResolvedValue([{ id: "g-1" }]);
+    const gateway = mockGetGateway();
 
     dispatch["adapter"] = adapter;
     dispatch["models"] = [];
 
-    const { getGatewaySpy, getChaincodeEventsMock, listeningStackClose } =
-      mockGetGateway();
     jest.spyOn(dispatch as any, "handleEvents").mockResolvedValue(undefined);
     mockStaticLogCtx(ctx);
 
     await dispatch["initialize"]();
 
-    return {
-      dispatch,
-      adapter,
-      ctx,
-      getGatewaySpy,
-      getChaincodeEventsMock,
-      listeningStackClose,
-    };
+    return { dispatch, adapter, ctx, crud, gateway };
   }
 
-  it("opens a gateway connection", async () => {
-    const { getGatewaySpy } = await initGateway();
-    expect(getGatewaySpy).toHaveBeenCalledTimes(1);
-  });
+  it("opens a real gateway chaincode-event subscription on initialize", async () => {
+    const { dispatch, gateway } = await initGateway();
 
-  it("subscribes to chaincode events", async () => {
-    const { getChaincodeEventsMock } = await initGateway();
-    expect(getChaincodeEventsMock).toHaveBeenCalledWith("testcc");
-  });
-
-  it("sets listeningStack", async () => {
-    const { dispatch } = await initGateway();
+    expect(gateway.getGatewaySpy).toHaveBeenCalledTimes(1);
+    expect(gateway.getNetworkMock).toHaveBeenCalledWith("testchannel");
+    expect(gateway.getChaincodeEventsMock).toHaveBeenCalledWith("testcc");
+    expect((dispatch as any).initialized).toBe(true);
     expect((dispatch as any).listeningStack).toBeDefined();
+    expect((dispatch as any).gateway).toBeDefined();
   });
 
-  it("does NOT fire for a public model (gateway handles it)", async () => {
-    const { adapter, ctx } = await initGateway();
+  it("does not wrap CRUD methods on the observed adapter", async () => {
+    const ctx = makeContext();
+    const { stub: adapter, crud } = createAdapterStub(ctx);
+    const dispatch = createDispatch();
+    const gateway = mockGetGateway();
 
-    const PubClass = class extends Model {};
-    jest.spyOn(Model, "isTransient").mockReturnValue(false);
+    const before = {
+      create: (adapter as any).create,
+      update: (adapter as any).update,
+      delete: (adapter as any).delete,
+      createAll: (adapter as any).createAll,
+      updateAll: (adapter as any).updateAll,
+      deleteAll: (adapter as any).deleteAll,
+    };
 
-    await (adapter as any).create(PubClass, "p-1", {}, {}, ctx);
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [];
+    jest.spyOn(dispatch as any, "handleEvents").mockResolvedValue(undefined);
+    mockStaticLogCtx(ctx);
 
+    await dispatch["initialize"]();
+
+    expect((adapter as any).create).toBe(before.create);
+    expect((adapter as any).update).toBe(before.update);
+    expect((adapter as any).delete).toBe(before.delete);
+    expect((adapter as any).createAll).toBe(before.createAll);
+    expect((adapter as any).updateAll).toBe(before.updateAll);
+    expect((adapter as any).deleteAll).toBe(before.deleteAll);
+    expect(gateway.getGatewaySpy).toHaveBeenCalledTimes(1);
+
+    // Local CRUD calls do not emit synthetic observer notifications.
+    await (adapter as any).create({}, "p-1", {}, {}, ctx);
+    await (adapter as any).update({}, "p-1", {}, {}, ctx);
+    await (adapter as any).delete({}, "p-1", ctx);
+    expect(crud.create).toHaveBeenCalledTimes(1);
+    expect(crud.update).toHaveBeenCalledTimes(1);
+    expect(crud.delete).toHaveBeenCalledTimes(1);
     expect(adapter.refresh).not.toHaveBeenCalled();
   });
 
-  it("DOES fire locally for a fully-segregated (transient) model", async () => {
-    const { adapter, ctx } = await initGateway();
+  it("does not open a second subscription while already initialized", async () => {
+    const { dispatch, gateway } = await initGateway();
 
-    const SegClass = class extends Model {};
-    jest.spyOn(Model, "isTransient").mockReturnValue(true);
+    await dispatch["initialize"]();
+    await dispatch["initialize"]();
 
-    await (adapter as any).create(SegClass, "s-1", {}, {}, ctx);
-
-    expect(adapter.refresh).toHaveBeenCalledWith(
-      SegClass,
-      OperationKeys.CREATE,
-      "s-1",
-      ctx
-    );
+    expect(gateway.getGatewaySpy).toHaveBeenCalledTimes(1);
+    expect(gateway.getChaincodeEventsMock).toHaveBeenCalledTimes(1);
   });
 
-  it("closes the listeningStack on dispatch.close()", async () => {
-    const { dispatch, listeningStackClose } = await initGateway();
+  it("close releases the subscription and gateway, resets state and permits re-subscribe", async () => {
+    const ctx = makeContext();
+    const { stub: adapter } = createAdapterStub(ctx);
+    const dispatch = createDispatch();
+    const firstStackClose = jest.fn().mockResolvedValue(undefined);
+    const firstGatewayClose = jest.fn();
+    const secondStackClose = jest.fn().mockResolvedValue(undefined);
+    const secondGatewayClose = jest.fn();
+    const getChaincodeEventsMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        [Symbol.asyncIterator]: async function* () {},
+        close: firstStackClose,
+      })
+      .mockResolvedValueOnce({
+        [Symbol.asyncIterator]: async function* () {},
+        close: secondStackClose,
+      });
+    const getGatewaySpy = jest
+      .spyOn(FabricClientAdapter, "getGateway")
+      .mockResolvedValueOnce({
+        getNetwork: () => ({ getChaincodeEvents: getChaincodeEventsMock }),
+        close: firstGatewayClose,
+      } as any)
+      .mockResolvedValueOnce({
+        getNetwork: () => ({ getChaincodeEvents: getChaincodeEventsMock }),
+        close: secondGatewayClose,
+      } as any);
+
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [];
+    jest.spyOn(dispatch as any, "handleEvents").mockResolvedValue(undefined);
+    mockStaticLogCtx(ctx);
+
+    await dispatch["initialize"]();
+    expect((dispatch as any).initialized).toBe(true);
+    expect((dispatch as any).listeningStack).toBeDefined();
+    expect((dispatch as any).gateway).toBeDefined();
 
     await dispatch.close();
 
-    expect(listeningStackClose).toHaveBeenCalledTimes(1);
+    expect(firstStackClose).toHaveBeenCalledTimes(1);
+    expect(firstGatewayClose).toHaveBeenCalledTimes(1);
+    expect((dispatch as any).initialized).toBe(false);
     expect((dispatch as any).listeningStack).toBeUndefined();
+    expect((dispatch as any).gateway).toBeUndefined();
+
+    await dispatch["initialize"]();
+
+    expect(getGatewaySpy).toHaveBeenCalledTimes(2);
+    expect(getChaincodeEventsMock).toHaveBeenCalledTimes(2);
+    expect((dispatch as any).initialized).toBe(true);
+    expect((dispatch as any).listeningStack).toBeDefined();
+    expect((dispatch as any).gateway).toBeDefined();
+
+    await dispatch.close();
+    expect(secondStackClose).toHaveBeenCalledTimes(1);
+    expect(secondGatewayClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("close still resets state when the listener stack or gateway close fails", async () => {
+    const ctx = makeContext();
+    const { stub: adapter } = createAdapterStub(ctx);
+    const dispatch = createDispatch();
+    const getGatewaySpy = jest
+      .spyOn(FabricClientAdapter, "getGateway")
+      .mockResolvedValue({
+        getNetwork: () => ({
+          getChaincodeEvents: jest.fn().mockResolvedValue({
+            [Symbol.asyncIterator]: async function* () {},
+            close: jest.fn().mockRejectedValue(new Error("stack close failed")),
+          }),
+        }),
+        close: jest.fn(() => {
+          throw new Error("gateway close failed");
+        }),
+      } as any);
+
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [];
+    jest.spyOn(dispatch as any, "handleEvents").mockResolvedValue(undefined);
+    mockStaticLogCtx(ctx);
+
+    await dispatch["initialize"]();
+    expect(getGatewaySpy).toHaveBeenCalledTimes(1);
+
+    await expect(dispatch.close()).resolves.toBeUndefined();
+    expect((dispatch as any).initialized).toBe(false);
+    expect((dispatch as any).listeningStack).toBeUndefined();
+    expect((dispatch as any).gateway).toBeUndefined();
+  });
+
+  it("initialize throws when no adapter is observed", async () => {
+    const dispatch = createDispatch();
+    mockStaticLogCtx(makeContext());
+
+    await expect(dispatch["initialize"]()).rejects.toThrow(
+      "No adapter or config observed for dispatch"
+    );
+  });
+
+  it("abandons the gateway subscription when closed during startup", async () => {
+    const ctx = makeContext();
+    const { stub: adapter } = createAdapterStub(ctx);
+    const dispatch = createDispatch();
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [];
+
+    let releaseGateway!: (gateway: any) => void;
+    const gatewayPromise = new Promise<any>((resolve) => {
+      releaseGateway = resolve;
+    });
+    jest
+      .spyOn(FabricClientAdapter, "getGateway")
+      .mockReturnValue(gatewayPromise as any);
+
+    const initializing = (dispatch as any).initialize();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await dispatch.close();
+
+    const gateway = {
+      close: jest.fn().mockResolvedValue(undefined),
+      getNetwork: jest.fn(),
+    };
+    releaseGateway(gateway);
+    await initializing;
+
+    expect(gateway.getNetwork).not.toHaveBeenCalled();
+    expect(gateway.close).toHaveBeenCalled();
+  });
+
+  it("a cancelled superseded stream does not close a newly subscribed session", async () => {
+    const ctx = makeContext();
+    const { stub: adapter } = createAdapterStub(ctx);
+    const dispatch = createDispatch();
+    mockStaticLogCtx(ctx);
+
+    let rejectOld!: (reason: any) => void;
+    const oldStack = {
+      [Symbol.asyncIterator]: () => ({
+        next: () =>
+          new Promise((_resolve, reject) => {
+            rejectOld = reject;
+          }),
+      }),
+      close: jest.fn().mockResolvedValue(undefined),
+    };
+    const newStack = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => new Promise(() => {}),
+      }),
+      close: jest.fn().mockResolvedValue(undefined),
+    };
+    const oldGatewayClose = jest.fn();
+    const newGatewayClose = jest.fn();
+    const getChaincodeEventsMock = jest
+      .fn()
+      .mockResolvedValueOnce(oldStack)
+      .mockResolvedValueOnce(newStack);
+    jest
+      .spyOn(FabricClientAdapter, "getGateway")
+      .mockResolvedValueOnce({
+        getNetwork: () => ({
+          getChaincodeEvents: getChaincodeEventsMock,
+        }),
+        close: oldGatewayClose,
+      } as any)
+      .mockResolvedValueOnce({
+        getNetwork: () => ({
+          getChaincodeEvents: getChaincodeEventsMock,
+        }),
+        close: newGatewayClose,
+      } as any);
+
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [];
+    const firstGeneration = dispatch.currentGeneration();
+    await dispatch["initialize"]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(typeof rejectOld).toBe("function");
+
+    await dispatch.close();
+    expect(dispatch.isSuperseded(firstGeneration)).toBe(true);
+    expect(oldStack.close).toHaveBeenCalledTimes(1);
+    expect(oldGatewayClose).toHaveBeenCalledTimes(1);
+
+    await dispatch["initialize"]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((dispatch as any).initialized).toBe(true);
+    expect((dispatch as any).listeningStack).toBe(newStack);
+
+    rejectOld(
+      Object.assign(new Error("CANCELLED: Cancelled on client"), { code: 1 })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect((dispatch as any).initialized).toBe(true);
+    expect((dispatch as any).listeningStack).toBe(newStack);
+    expect((dispatch as any).adapter).toBe(adapter);
+    expect(newStack.close).not.toHaveBeenCalled();
+    expect(newGatewayClose).not.toHaveBeenCalled();
+
+    await dispatch.close();
+  });
+
+  it("stops dispatching events from a superseded stream after re-subscribe", async () => {
+    const ctx = makeContext();
+    const { stub: adapter } = createAdapterStub(ctx);
+    const dispatch = createDispatch();
+    mockStaticLogCtx(ctx);
+
+    let releaseOld!: (value: any) => void;
+    const oldNext = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseOld = resolve;
+          })
+      )
+      .mockResolvedValue({ done: true, value: undefined });
+    const oldStack = {
+      [Symbol.asyncIterator]: () => ({ next: oldNext }),
+      close: jest.fn().mockResolvedValue(undefined),
+    };
+    const newStack = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => new Promise(() => {}),
+      }),
+      close: jest.fn().mockResolvedValue(undefined),
+    };
+    const getChaincodeEventsMock = jest
+      .fn()
+      .mockResolvedValueOnce(oldStack)
+      .mockResolvedValueOnce(newStack);
+    jest
+      .spyOn(FabricClientAdapter, "getGateway")
+      .mockResolvedValueOnce({
+        getNetwork: () => ({
+          getChaincodeEvents: getChaincodeEventsMock,
+        }),
+        close: jest.fn(),
+      } as any)
+      .mockResolvedValueOnce({
+        getNetwork: () => ({
+          getChaincodeEvents: getChaincodeEventsMock,
+        }),
+        close: jest.fn(),
+      } as any);
+
+    dispatch["adapter"] = adapter;
+    dispatch["models"] = [];
+    await dispatch["initialize"]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(typeof releaseOld).toBe("function");
+
+    await dispatch.close();
+    await dispatch["initialize"]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((dispatch as any).listeningStack).toBe(newStack);
+
+    releaseOld({
+      done: false,
+      value: {
+        eventName: "assets_create_Org1MSP",
+        payload: new TextEncoder().encode(JSON.stringify({ id: "old-1" })),
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(adapter.refresh).not.toHaveBeenCalled();
+    expect((dispatch as any).initialized).toBe(true);
+    expect((dispatch as any).listeningStack).toBe(newStack);
+
+    await dispatch.close();
   });
 });
 
 // ---------------------------------------------------------------------------
-// Suite 3: FabricClientAdapter shutdown procedure
+// Suite 2: FabricClientAdapter shutdown procedure
 // ---------------------------------------------------------------------------
 
 describe("FabricClientAdapter — shutdown procedure", () => {
@@ -365,9 +527,9 @@ describe("FabricClientAdapter — shutdown procedure", () => {
 
   afterEach(() => jest.restoreAllMocks());
 
-  it("closes the gRPC client on shutdown (syntheticEvents: true)", async () => {
+  it("closes the gRPC client on shutdown", async () => {
     const adapter = new FabricClientAdapter(
-      makePeerConfig({ syntheticEvents: true }),
+      makePeerConfig(),
       `adapter-${Math.random()}`
     );
     const fakeClient = { close: jest.fn() };
@@ -378,42 +540,9 @@ describe("FabricClientAdapter — shutdown procedure", () => {
     expect(fakeClient.close).toHaveBeenCalledTimes(1);
   });
 
-  it("closes the gRPC client on shutdown (syntheticEvents: false)", async () => {
+  it("closes the dispatch when shutting down", async () => {
     const adapter = new FabricClientAdapter(
-      makePeerConfig({ syntheticEvents: false }),
-      `adapter-${Math.random()}`
-    );
-    const fakeClient = { close: jest.fn() };
-    (adapter as any)._client = fakeClient;
-
-    await adapter.shutdown();
-
-    expect(fakeClient.close).toHaveBeenCalledTimes(1);
-  });
-
-  it("closes the dispatch (and its listeningStack) when syntheticEvents: false", async () => {
-    const adapter = new FabricClientAdapter(
-      makePeerConfig({ syntheticEvents: false }),
-      `adapter-${Math.random()}`
-    );
-    const fakeClient = { close: jest.fn() };
-    (adapter as any)._client = fakeClient;
-
-    // Attach a mock dispatch with a listeningStack
-    const mockDispatch = {
-      close: jest.fn().mockResolvedValue(undefined),
-    };
-    (adapter as any).dispatch = mockDispatch;
-
-    await adapter.shutdown();
-
-    expect(mockDispatch.close).toHaveBeenCalledTimes(1);
-    expect(fakeClient.close).toHaveBeenCalledTimes(1);
-  });
-
-  it("closes the dispatch even when syntheticEvents: true", async () => {
-    const adapter = new FabricClientAdapter(
-      makePeerConfig({ syntheticEvents: true }),
+      makePeerConfig(),
       `adapter-${Math.random()}`
     );
     const fakeClient = { close: jest.fn() };
@@ -426,25 +555,22 @@ describe("FabricClientAdapter — shutdown procedure", () => {
 
     await adapter.shutdown();
 
-    // dispatch.close() called regardless of syntheticEvents
     expect(mockDispatch.close).toHaveBeenCalledTimes(1);
     expect(fakeClient.close).toHaveBeenCalledTimes(1);
   });
 
   it("does not throw when no dispatch or client is attached", async () => {
     const adapter = new FabricClientAdapter(
-      makePeerConfig({ syntheticEvents: true }),
+      makePeerConfig(),
       `adapter-${Math.random()}`
     );
-    // Stub getClient so accessing this.client doesn't hit the filesystem
     jest.spyOn(adapter, "getClient").mockReturnValue(undefined as any);
-    // no dispatch set
     await expect(adapter.shutdown()).resolves.toBeUndefined();
   });
 
   it("Dispatch() passes the gRPC client to FabricClientDispatch", () => {
     const adapter = new FabricClientAdapter(
-      makePeerConfig({ syntheticEvents: true }),
+      makePeerConfig(),
       `adapter-${Math.random()}`
     );
     const fakeClient = { close: jest.fn() } as unknown as Client;
@@ -456,20 +582,13 @@ describe("FabricClientAdapter — shutdown procedure", () => {
     expect((dispatch as any).client).toBe(fakeClient);
   });
 
-  it("syntheticEvents defaults to true in DefaultFabricClientFlags", () => {
+  it("no longer exposes a syntheticEvents flag in defaults or config", () => {
     const adapter = new FabricClientAdapter(
       makePeerConfig(),
       `adapter-${Math.random()}`
     );
-    // syntheticEvents not specified in makePeerConfig — should default to true
-    expect(adapter.config.syntheticEvents).toBe(true);
-  });
 
-  it("syntheticEvents can be set to false via config", () => {
-    const adapter = new FabricClientAdapter(
-      makePeerConfig({ syntheticEvents: false }),
-      `adapter-${Math.random()}`
-    );
-    expect(adapter.config.syntheticEvents).toBe(false);
+    expect("syntheticEvents" in (DefaultFabricClientFlags as any)).toBe(false);
+    expect((adapter.config as any).syntheticEvents).toBeUndefined();
   });
 });

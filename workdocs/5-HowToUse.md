@@ -122,27 +122,38 @@ For CA/programmatic enrollment use `FabricEnrollmentService`, `FabricIdentitySer
 
 ### Events
 
-`FabricClientDispatch` observes a `FabricClientAdapter` and refreshes repository observers. By default (`syntheticEvents: true`) CRUD operations are proxied locally so observers fire without a live gateway connection; set `syntheticEvents: false` to subscribe to real chaincode events from the gateway.
+`FabricClientDispatch` observes a `FabricClientAdapter` and refreshes repository observers from real Fabric Gateway chaincode events. The former `syntheticEvents` flag is gone: there is no local CRUD proxy path, and `syntheticEvents` must be removed from consumer configs. Registering an observer starts a Gateway `getChaincodeEvents` subscription on the configured channel/chaincode; removing the last observer (or shutting down the adapter) closes the listener and gateway, and re-observing re-subscribes without replaying events emitted while unsubscribed.
 
 ```ts
 import { Observer } from "@decaf-ts/core";
 import { OperationKeys } from "@decaf-ts/db-decorators";
 import { generateFabricEventName, parseEventName } from "@decaf-ts/for-fabric/shared";
 
-const observer: Observer = {
-  async refresh(table, operation, ids, payload) {
+const observer = {
+  async refresh(model, operation, id, ...args) {
+    // args[0] is the hydrated record/result when available;
+    // the last argument is the per-event FabricClientContext
     if (operation === OperationKeys.CREATE) {
-      console.log("created", table, ids, payload);
+      console.log("created", model, id);
     }
   },
-};
-repo.observe(observer); // adapter wires FabricClientDispatch
+} satisfies Observer;
+const unobserve = repo.observe(observer); // adapter wires FabricClientDispatch and starts listening
+// unobserve(); // closes the listener once no observers remain
 
 const eventName = generateFabricEventName("assets", OperationKeys.CREATE, "Org1MSP");
 // "assets_create_Org1MSP"
 const parsed = parseEventName(eventName);
 // { table: "assets", event: "create", owner: "Org1MSP" }
 ```
+
+Native event pipeline behavior:
+
+- **Naming.** `generateFabricEventName(table, event, owner?)` joins the parts with `_` (`table_event[_owner]`). `parseEventName` scans for a known operation token from the right, so table names containing underscores (for example `public_audit`) round-trip; unknown/custom event names parse with `table: undefined` and dispatch ignores them without stopping the stream.
+- **One event per transaction.** Fabric's chaincode stub allows a single `setEvent` per transaction. `FabricEventScope` buffers candidates during the transaction and flushes exactly one winning event at transaction end (nothing is emitted when the transaction throws). Custom events win; otherwise the candidate matching the contract model table and operation is preferred, with a deterministic `(name, payload)` tie-break. Bulk operations emit one bulk event; nested side-effect events (audit/cascade writes, internal `@mirror` writes) are not emitted separately.
+- **Payload and privacy.** Supported CRUD events carry `{ id, result? }`; when `observeFullResult` is enabled on the context, `result` is projected to the model's public fields plus its primary key (private/shared fields removed). For fully segregated (`@privateData`/`@sharedData`) create/update events, the client dispatch hydrates the record through an authorized `adapter.read`/`readAll` using a per-event context (model + operation), falling back to the public projection on failure. Bulk events hydrate via `readAll`; delete events are never hydrated.
+- **Delivery.** Events are processed sequentially in stream order. Malformed payloads, unknown models, and per-event handler failures are logged and skipped without killing the subscription. `mspEventOnly` filters events whose owner matches the configured MSP, but it is a client-side convenience filter, not an authorization boundary. Chaincode events are broadcast to every channel member able to consume them: table/model, operation, owner MSP, record id and timing are channel-visible even when private/shared values are stripped. Do not treat global chaincode events as confidential for fully segregated records.
+- **Migration from synthetic events.** Remove `syntheticEvents` from configs/flags (the property no longer exists) and ensure the Gateway connection and chaincode event access are available. Observers now fire only from events emitted by the deployed contract; tests that relied on local CRUD-triggered callbacks must run against a booted network (see [Local infrastructure, E2E, and coverage](#local-infrastructure-e2e-and-coverage)).
 
 ## Chaincode development
 
@@ -339,7 +350,7 @@ const handler = new FabricContractRepositoryObservableHandler([OperationKeys.CRE
 await handler.updateObservers("assets", OperationKeys.CREATE, "asset1", ctx);
 ```
 
-`FabricContractRepositoryObservableHandler` emits `stub.setEvent(generateFabricEventName(table, event, owner), payload)`; pass a custom `supportedEvents` list to restrict which operations emit events. Contract repositories also support `Observer.on` registration via `repo.observe(observer)`; `refresh` receives `(table, event, id, owner?, payload?, ctx)`.
+`FabricContractRepositoryObservableHandler` buffers event candidates in the active `FabricEventScope` and emits one deterministic `stub.setEvent` per transaction at commit (or calls `stub.setEvent` immediately when used outside a scope). Supported CRUD and bulk operations (default `supportedEvents`: create/update/delete and their bulk variants; pass a custom list to restrict) emit `generateFabricEventName(table, event, owner)` with `{ id, result? }`; `result` is included only when `observeFullResult` is set on the context and a payload is passed, and is projected to public fields plus primary key. Unsupported/custom event names are emitted verbatim with their payload, and a custom event wins when several candidates were recorded in the same transaction. Contract repositories register this handler internally (via `FabricCrudContract`'s internal observer) and can emit custom events through `repo.refresh(tableOrClass, event, id, owner?, payload?, ctx)`; contract-side `refresh` callbacks receive `(table, event, id, owner?, payload?, ctx)`.
 
 ### ERC20 sample (internal source)
 
@@ -348,6 +359,51 @@ An ERC20 implementation and models (`FabricERC20Contract`, `ERC20Token`, `ERC20W
 ## Contract bootstrap
 
 Use `@decaf-ts/for-fabric/contracts/bootstrap` at contract entrypoints/tests; importing `@decaf-ts/for-fabric/contracts` already triggers its side effects. It imports Decaf core, decorator-validation, db-decorators, injectable-decorators, transactional-decorators, ui-decorators, for-couchdb, Fabric overrides, shared overrides, and contract overrides.
+
+## Local infrastructure, E2E, and coverage
+
+The repository ships a local Fabric network and E2E suite for validating client, shared, and contract layers against real peers, orderers, CAs, CouchDB, and CCAAS chaincode. The full runbook (ports, step details, troubleshooting) lives in `deployment/README.md` in the repository; the main entry points are:
+
+| Command | Purpose |
+| --- | --- |
+| `npm run test:e2e:infra` | Build the package and contract image, boot orga base infrastructure, deploy `simple-chaincode`, onboard orgb/orgc, copy crypto. |
+| `npm run test:e2e` | Run `tests/e2e/*.e2e.ts` against the booted network (no coverage gate). |
+| `npm run test:e2e:coverage` | Same E2E suites with `jest.e2e.coverage.config.cjs` thresholds and reports. |
+| `npm run test:smoke` | Smoke suite only (`tests/e2e/infrastructure.smoke.e2e.ts`). |
+| `npm run test:e2e:all` | `test:e2e:infra` followed by `test:e2e:coverage`. |
+| `npm run update:contract` | Rebuild lib + contract image and update the deployed `simple-chaincode` across live orgs without rebooting. |
+| `npm run infrastructure:up` | Full network, including second channel and `simple-on-prem-chaincode`. |
+| `npm run infrastructure:down` | Tear down orgb/orgc/orga stacks and remove local generated infrastructure state. |
+
+Prerequisites: Node `>= 20.9`, Docker with Compose v2, `npm install` in the package root, `npm run do-install` in `deployment/` (needs `.npmtoken`), and a fresh `npm run build` after source changes (`test:e2e:infra` and `update:contract` include the build).
+
+Ports (from `deployment/tests/environment/.env.pla`, `.env.onboard.orgb`, `.env.onboard.orgc`):
+
+| Org | TLS CA | Identity CA | Peer0 | CouchDB | simple-chaincode | on-prem chaincode |
+| --- | --- | --- | --- | --- | --- | --- |
+| orga | 7000 | 7010 | 7050 (peer1/2 7051/7052; chaincode listen 7060–7062; orderers 7020–7022 / OSN 7030–7032) | 7040–7042 | 7070 | 7080 |
+| orgb | 7200 | 7210 | 7250 (chaincode listen 7260) | 7240 | 7270 | 7280 |
+| orgc | 7100 | 7110 | 7150 (chaincode listen 7160) | 7140 | 7170 | 7180 |
+
+Channels are `simple-channel` and `simple-on-prem-channel`; CCAAS chaincodes are `simple-chaincode` and `simple-on-prem-chaincode`.
+
+### E2E suites
+
+`tests/e2e/` contains ten suites: `infrastructure.smoke` (orgb creates `OtherProduct` on the deployed contract), `client.events` (native contract→client events, subscribe/unsubscribe/re-subscribe, private/shared hydration, shared mirror reader, bulk single-event delivery), `client.fabric` (CA enrollment/identity services, `RegistrationRequestBuilder`, credential impersonation, ERC20 flow), `client.inprocess`, `client.query.inprocess`, `repository.crud`, `contracts.models`, `collections.indexes`, `segregated.data` (orga/orgb/orgc segregation verified against CouchDB), and `shared.inprocess`. Helpers and environment setup live in `tests/e2e/fabric.helpers.ts` and `tests/e2e/e2e.config.ts`; `tests/docker-host.ts` forwards localhost ports when Docker runs remotely.
+
+Deployment-level suites remain under `deployment/tests/e2e/`: `setup.test.ts` validates network setup/onboarding, `transactions.test.ts` runs orga CRUD (`npm run test:infrastructure:transactions`), and `orgb-client.test.ts` covers orgb client flows (`npm run test:client`).
+
+### Coverage and update workflow
+
+- `jest.e2e.coverage.config.cjs` enforces global thresholds of 80% statements, 65% branches, 80% functions, and 80% lines, writing text/lcov/json-summary reports to `workdocs/reports/coverage-e2e/`. It excludes CLI entrypoints, `src/contract/**` and `src/contracts/**` (code executed inside chaincode containers), and `/deployment/`.
+- Latest recorded E2E coverage (2026-12-24T12:38:58Z): lines 87.08% (2529/2904), statements 85.94% (2678/3116), functions 90.63% (474/523), branches 71.94% (1241/1725).
+- `npm run update:contract` runs `npm run build`, rebuilds the contract image, and updates `simple-chaincode` on all live orgs: it increments the committed sequence, regenerates `META-INF` from `lib/cjs/contract/models`, recreates the contract containers, installs/approves/commits across live orgs, and waits for peers to report the new sequence. It does not update `simple-on-prem-chaincode`; bring orgb/orgc up before relying on multi-org updates.
+
+### Teardown and cleanup
+
+`npm run infrastructure:down` (alias `npm run test:infrastructure:down`) tears down orgc/orgb onboarding stacks (when present) and the base orga stack, then runs `infrastructure:clean`. Each compose teardown uses `docker compose -p <org> --profile <stage> -f <file> down --rmi local -v`, so that stack's containers and logs, networks, declared volumes (TLS/CA/MSP, world state, CouchDB, contract state), and locally built images are removed, and its published ports are released. `infrastructure:clean` removes `docker/docker-data`, `deployment/docker/docker-data`, `deployment/tests/infrastructure/{storage,tmp,sequence.txt}`, `docker/infrastructure/chaincode`, and `tests/integration/chaincodeTrackers/*.count`. Unrelated Docker resources, pulled base images, and build outputs (`lib/`, `dist/`, `docs/`) are not removed. See `deployment/README.md` for confirmation commands and troubleshooting.
+
+Boot timings are environment-dependent; observed full boot (`infrastructure:up`) was about 9–10 minutes, and an E2E coverage run (Phase 1 suites) took about 222 s.
 
 ## FAQ / Known Issues
 
@@ -363,6 +419,7 @@ Use `@decaf-ts/for-fabric/contracts/bootstrap` at contract entrypoints/tests; im
 - **Flavour:** `FabricFlavour` is `"hlf-fabric"` (not `"fabric"`). Use `@uses(FabricFlavour)` from `@decaf-ts/decoration`.
 - **Client raw statements:** `FabricClientRepository` sets `allowRawStatements: false`; use prepared methods. The chaincode-side `FabricContractRepository` allows raw statements.
 - **CreatedBy fields in chaincode** need `ctx.identity`/`clientIdentity`; missing identity throws `UnsupportedError`.
+- **`syntheticEvents` was removed.** Client observers are fed only by native Fabric Gateway chaincode events emitted by deployed contracts; registering the first observer opens the event listener and removing the last one closes it (re-observing re-subscribes without replay). Contracts emit at most one deterministic event per transaction (bulk operations emit one bulk event), and `@privateData`/`@sharedData` create/update payloads are hydrated via authorized reads (never deletes). Chaincode events expose channel-wide metadata (table, operation, owner MSP, id, timing), so `mspEventOnly` is a client-side filter, not an authorization boundary.
 
 ## Coding Principles
 

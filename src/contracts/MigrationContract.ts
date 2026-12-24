@@ -26,6 +26,12 @@ import { InternalError } from "@decaf-ts/db-decorators";
 import { FabricContractContext } from "./ContractContext";
 import { VERSION, PACKAGE_NAME } from "../version";
 
+/**
+ * @description Fabric chaincode contract for running registered data migrations
+ * @summary Exposes a `migrate` transaction that finds a migration by reference among registered `hlf-fabric` migrations and runs up, migrate and down around the Fabric contract context. Empty or unknown migration registries are handled gracefully and unknown references raise `MigrationError`.
+ * @class MigrationContract
+ * @extends {Contract}
+ */
 @Info({
   title: "MigrationContract",
   description: "Contract for managing data migrations",
@@ -56,6 +62,16 @@ export class MigrationContract extends Contract {
     return this._adapter;
   }
 
+  /**
+   * @description Runs a registered migration by reference
+   * @summary Parses optional JSON array migration arguments, locates the migration with the matching reference, then invokes `up`, `migrate` and `down` in order using the contract context as the query runner.
+   * @param {Ctx} context - The Fabric chaincode transaction context
+   * @param {string} reference - The migration reference to execute
+   * @param {string} [migrationArgs] - Optional JSON-encoded array of extra migration arguments
+   * @return {Promise<void>} Resolves when the migration completes
+   * @throws {InternalError} When migrationArgs is not a JSON array
+   * @throws {MigrationError} When the reference is not found or any migration phase fails
+   */
   @Transaction()
   async migrate(
     context: Ctx,
@@ -78,7 +94,7 @@ export class MigrationContract extends Contract {
     const migrationMeta = migrations.find((m) => m.reference === reference);
 
     if (!migrationMeta) {
-      throw new InternalError(`Migration ${reference} not found`);
+      throw new MigrationError(`Migration ${reference} not found`);
     }
 
     log.verbose(`migration ${reference} found`);
@@ -113,6 +129,11 @@ export class MigrationContract extends Contract {
     }
   }
 
+  /**
+   * @description Lists migrations registered for the Fabric flavour
+   * @summary Reads Decorator metadata migrations, tolerating an empty or unavailable migration registry, and returns only entries whose metadata flavour matches `FabricFlavour`.
+   * @return {Array<{class: any, reference: string, flavour: string}>} The registered Fabric migrations
+   */
   protected getRegisteredMigrations(): Array<{
     class: any;
     reference: string;
@@ -124,7 +145,13 @@ export class MigrationContract extends Contract {
       flavour: string;
     }> = [];
 
-    const migrationList = Metadata.migrations();
+    const migrationList = (() => {
+      try {
+        return Metadata.migrations() || [];
+      } catch {
+        return [] as Array<[string, any]>;
+      }
+    })();
 
     for (const [, MigrationClass] of migrationList) {
       const meta = Metadata.get(MigrationClass, PersistenceKeys.MIGRATION);

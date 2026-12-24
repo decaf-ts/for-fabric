@@ -42,6 +42,7 @@ import { toPascalCase } from "@decaf-ts/logging";
 import { FabricContractFlags } from "../contracts/types";
 import "../shared/overrides";
 import { type FabricContractContext } from "../contracts/ContractContext";
+import { mspIdMatches } from "./msp";
 
 export type ResolverFunction<T> = (
   model: Constructor<Model<any>>,
@@ -397,6 +398,20 @@ export async function updateMirrorHandler<
   }
 }
 
+/**
+ * @description Removes a mirrored record from its mirror collection
+ * @summary Sets mirror context flags and deletes the record directly through the adapter using the mirror metadata key. A missing record (`NotFoundError`) is tolerated so mirror cleanup stays idempotent, while other adapter errors propagate.
+ * @template M - The model type
+ * @template R - The repository type
+ * @param {Context<FabricContractFlags>} context - The operation context
+ * @param {MirrorMetadata} data - Mirror metadata describing the mirror collection and MSP
+ * @param {string} key - The primary key property
+ * @param {M} model - The model instance being deleted
+ * @return {Promise<void>} Resolves when mirror deletion completes
+ * @throws {Error} Propagates adapter errors other than `NotFoundError`
+ * @function deleteMirrorHandler
+ * @memberOf module:for-fabric.shared
+ */
 export async function deleteMirrorHandler<
   M extends Model,
   R extends Repository<M, any>,
@@ -423,18 +438,10 @@ export async function deleteMirrorHandler<
   try {
     const pkProp = Model.pk(model) as keyof M;
     const id = model[pkProp];
-    const repo = this.override(
-      Object.assign({}, (this as any)._overrides, {
-        segregated: collection,
-        mirror: true,
-        ignoreValidation: true,
-        ignoreHandlers: true,
-      } as any)
-    );
     try {
-      await repo.delete(id as any, context);
-    } catch {
-      // May already be deleted by adapter.deleteSegregatedCollections
+      await (this.adapter as any).delete(this.class as any, id, context);
+    } catch (e: unknown) {
+      if (!(e instanceof NotFoundError)) throw e;
     }
     context.logger.info(
       `Mirror for ${Model.tableName(this.class)} deleted: ${String(id)}`
@@ -446,6 +453,20 @@ export async function deleteMirrorHandler<
   }
 }
 
+/**
+ * @description Guards mirrored models against writes from the mirror organization
+ * @summary Computes the caller MSP and rejects the write with `AuthorizationError` when the caller matches the mirror MSP (comparing short org names and channel MSP ids through {@link mspIdMatches}) or satisfies the mirror condition.
+ * @template M - The model type
+ * @template R - The repository type
+ * @param {Context<FabricContractFlags>} context - The operation context carrying the caller identity
+ * @param {MirrorMetadata} data - Mirror metadata describing the mirror MSP and optional condition
+ * @param {string} key - The primary key property
+ * @param {M} model - The model instance being written
+ * @return {Promise<void>} Resolves when the write is allowed
+ * @throws {AuthorizationError} When the caller is the mirror organization or the condition rejects it
+ * @function mirrorWriteGuard
+ * @memberOf module:for-fabric.shared
+ */
 export async function mirrorWriteGuard<
   M extends Model,
   R extends Repository<M, any>,
@@ -470,13 +491,29 @@ export async function mirrorWriteGuard<
     context.get("identity") as string | ClientIdentity | undefined
   );
   if (!msp) return;
-  if (msp === data.mspId || (data.condition && data.condition(msp))) {
+  if (
+    mspIdMatches(msp, data.mspId) ||
+    (data.condition && data.condition(msp))
+  ) {
     throw new AuthorizationError(
       `Organization ${msp} is not authorized to modify mirrored data`
     );
   }
 }
 
+/**
+ * @description Routes reads to the mirror collection for the mirror organization
+ * @summary Resolves the mirror collection and, when the caller MSP matches the mirror MSP (through {@link mspIdMatches}) or satisfies the mirror condition, marks the context fully segregated and redirects reads exclusively to the mirror collection. Non-matching organizations keep the normal public/mirror-aware read flow.
+ * @template M - The model type
+ * @template R - The repository type
+ * @param {Context<FabricContractFlags>} context - The operation context carrying the caller identity
+ * @param {MirrorMetadata} data - Mirror metadata describing the mirror collection, MSP and optional condition
+ * @param {string} key - The primary key property
+ * @param {M} model - The model instance being read
+ * @return {Promise<void>} Resolves after mirror routing decisions are applied
+ * @function readMirrorHandler
+ * @memberOf module:for-fabric.shared
+ */
 export async function readMirrorHandler<
   M extends Model,
   R extends Repository<M, any>,
@@ -503,7 +540,9 @@ export async function readMirrorHandler<
 
   const collection = await evalMirrorMetadata(model, data.resolver, context);
   const fabricCtx = context as FabricContractContext;
-  const matches = msp === data.mspId || (data.condition && data.condition(msp));
+  const matches =
+    mspIdMatches(msp, data.mspId) ||
+    (data.condition && data.condition(msp));
 
   if (matches) {
     context.logger.info(
@@ -674,6 +713,18 @@ export function applySegregationFlags<M extends Model>(
   }
 }
 
+/**
+ * @description Applies mirror routing flags to a read context
+ * @summary When the model has mirror metadata and the caller MSP matches the mirror MSP (compared through {@link mspIdMatches}, tolerating short org names and channel MSP ids) or satisfies the mirror condition, marks the context as fully segregated and routes reads exclusively through the mirror collection, clearing any previously registered segregation collections.
+ * @template M - The model type
+ * @param {Adapter<any, any, any, any>} adapter - The adapter executing the read
+ * @param {Constructor<M>} clazz - The model constructor
+ * @param {string | undefined} msp - The caller MSP id
+ * @param {FabricContractContext} ctx - The Fabric contract context to update
+ * @return {Promise<void>} Resolves when flags are applied
+ * @function applyMirrorFlags
+ * @memberOf module:for-fabric.shared
+ */
 export async function applyMirrorFlags<M extends Model>(
   adapter: Adapter<any, any, any, any>,
   clazz: Constructor<M>,
@@ -685,7 +736,7 @@ export async function applyMirrorFlags<M extends Model>(
   if (!shouldAllowMirrorExecution(adapter, ctx, mirrorMeta)) return;
   if (!msp) return;
   const matches =
-    msp === mirrorMeta.mspId ||
+    mspIdMatches(msp, mirrorMeta.mspId) ||
     (mirrorMeta.condition && mirrorMeta.condition(msp));
   if (!matches) return;
   const collection = await evalMirrorMetadata(
@@ -722,10 +773,56 @@ function hasPublicProperties<M extends Model>(clazz: Constructor<M>): boolean {
   });
 }
 
+async function resolveOwnerMsp<M extends Model>(
+  context: Context<FabricFlags>,
+  model: M
+): Promise<string | undefined> {
+  const owner = Model.ownerOf(model);
+  if (owner) return owner;
+  const clazz = model.constructor as Constructor<M>;
+  const ownerProp = Metadata.get(
+    clazz as any,
+    Metadata.key(FabricModelKeys.FABRIC, FabricModelKeys.OWNED_BY)
+  ) as string | undefined;
+  if (!ownerProp) return undefined;
+  const stub = (context as any).stub as
+    | {
+        createCompositeKey?: (table: string, keys: string[]) => string;
+        getState?: (key: string) => Promise<Uint8Array | string>;
+      }
+    | undefined;
+  if (
+    !stub ||
+    typeof stub.createCompositeKey !== "function" ||
+    typeof stub.getState !== "function"
+  ) {
+    return undefined;
+  }
+  const pk = Model.pk(clazz) as keyof M;
+  const id = model[pk];
+  if (id === undefined || id === null || id === "") return undefined;
+  try {
+    const composedKey = stub.createCompositeKey(Model.tableName(clazz), [
+      String(id),
+    ]);
+    const raw = await stub.getState(composedKey);
+    if (!raw || raw.length === 0) return undefined;
+    const text =
+      typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8");
+    const parsed = JSON.parse(text);
+    const value = parsed?.[ownerProp];
+    return typeof value === "string" && value.length ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * @description Early handler to extract and register collections in context
  * @summary Runs with priority < 40 to extract collection names before pk generation (priority 60).
- * This allows FabricContractSequence to know which collections to replicate to.
+ * This allows FabricContractSequence to know which collections to replicate to. The owner MSP is
+ * resolved from the owner override, the model's stored owner, or the stored public record's owner
+ * property via the stub when the read-prefix model lacks an owner, falling back to the caller identity.
  * @template M - Type that extends Model
  * @param {ContextOf<Repository<M, any>>} context - The execution context
  * @param {SegregatedDataMetadata | SegregatedDataMetadata[]} data - The segregated data metadata
@@ -750,7 +847,9 @@ export async function extractSegregatedCollections<M extends Model>(
       : undefined;
 
   const msp =
-    m || Model.ownerOf(model) || extractMspId(context.get("identity"));
+    m ||
+    (await resolveOwnerMsp(context, model)) ||
+    extractMspId(context.get("identity"));
 
   if (!msp) {
     // Can't extract collections without MSP, will be caught by later handlers
@@ -854,6 +953,22 @@ export async function segregatedDataOnCreate<M extends Model>(
   (context as FabricContractContext).writeTo(collection, keyStrings);
 }
 
+/**
+ * @description Registers segregation read collections for a loaded model
+ * @summary Resolves the collection resolver for the model's segregated data and tells the Fabric context to read from it. The owner MSP is resolved from the owner override, the model's stored owner, or the stored public record's owner property via the stub when the read-prefix model lacks an owner, falling back to the caller identity.
+ * @template M - The model type
+ * @param {Repository<M, any>} this - The repository instance executing the read
+ * @param {Context<FabricFlags>} context - The operation context
+ * @param {SegregatedDataMetadata | SegregatedDataMetadata[]} data - Segregated data metadata
+ * @param {string|Array<string>} keys - The segregated property key(s)
+ * @param {M} model - The loaded model instance
+ * @return {Promise<void>} Resolves after read collections are registered
+ * @throws {InternalError} When keys and metadata lengths differ
+ * @throws {ValidationError} When no owner MSP can be resolved
+ * @throws {UnsupportedError} When keys resolve to different collections
+ * @function segregatedDataOnRead
+ * @memberOf module:for-fabric.shared
+ */
 export async function segregatedDataOnRead<M extends Model>(
   this: Repository<M, any>,
   context: Context<FabricFlags>,
@@ -876,7 +991,9 @@ export async function segregatedDataOnRead<M extends Model>(
       : undefined;
 
   const msp =
-    m || Model.ownerOf(model) || extractMspId(context.get("identity"));
+    m ||
+    (await resolveOwnerMsp(context, model)) ||
+    extractMspId(context.get("identity"));
   if (!msp)
     throw new ValidationError(
       `There's no assigned organization for model ${model.constructor.name}`
@@ -984,6 +1101,19 @@ export async function segregatedDataOnDelete<
   (context as FabricContractContext).readFrom(collection);
 }
 
+const collectionResolverIds = new WeakMap<CollectionResolver, number>();
+let collectionResolverIdCounter = 0;
+
+function collectionGroupName(collection: string | CollectionResolver): string {
+  if (typeof collection === "string") return collection;
+  let id = collectionResolverIds.get(collection);
+  if (id === undefined) {
+    id = ++collectionResolverIdCounter;
+    collectionResolverIds.set(collection, id);
+  }
+  return `resolver:${id}`;
+}
+
 function segregated(
   collection: string | CollectionResolver,
   type: FabricModelKeys.PRIVATE | FabricModelKeys.SHARED,
@@ -1030,8 +1160,7 @@ function segregated(
       });
       return target;
     } else {
-      const groupName =
-        typeof collection === "string" ? collection : collection.toString();
+      const groupName = collectionGroupName(collection);
       // Use different group names for extraction vs data handlers to prevent merging
       const extractGroupName = `${groupName}:extract`;
       const dataGroupName = `${groupName}:data`;

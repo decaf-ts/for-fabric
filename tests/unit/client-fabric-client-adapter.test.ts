@@ -1508,44 +1508,59 @@ describe("FabricClientAdapter", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Integration: syntheticEvents: true — observer receives events without gateway
+// Integration: native gateway chaincode events delivered end-to-end
 // ---------------------------------------------------------------------------
 
-describe("FabricClientAdapter — syntheticEvents: true delivers events end-to-end", () => {
+describe("FabricClientAdapter — native gateway events deliver events end-to-end", () => {
   afterEach(() => jest.restoreAllMocks());
 
-  /**
-   * Creates a context that includes the observer emission flags required by
-   * Adapter.updateObservers() (noEmit / noEmitSingle / noEmitBulk).
-   * Without these the ObjectAccumulator throws on ctx.get("noEmit") and the
-   * observer chain silently fails.
-   */
-  const createObserverContext = () => {
-    const ctx = createContext();
-    ctx.accumulate({
-      noEmit: false,
-      noEmitSingle: false,
-      noEmitBulk: false,
-    } as any);
-    return ctx;
-  };
+  const encode = (value: any) => new TextEncoder().encode(JSON.stringify(value));
 
-  /**
-   * Registers an observer on the adapter, waits for FabricClientDispatch.initialize()
-   * to complete (it runs fire-and-forget inside observe()), then returns.
-   *
-   * A spy intercepts the protected initialize() so we can reliably await it
-   * rather than relying on timers.
-   */
-  async function attachObserver(
+  async function attachObserverWithEvents(
     adapter: FabricClientAdapter,
-    received: Array<{ model: any; event: string; id: any }>
+    events: any[]
   ) {
-    let resolveInit!: () => void;
-    const initDone = new Promise<void>((r) => {
-      resolveInit = r;
-    });
+    let index = 0;
+    const stack = {
+      [Symbol.asyncIterator]: async function* () {
+        while (index < events.length) {
+          const event = events[index++];
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          yield event;
+        }
+      },
+      close: jest.fn().mockResolvedValue(undefined),
+    };
+    const getChaincodeEventsMock = jest.fn().mockResolvedValue(stack);
+    const getNetworkMock = jest
+      .fn()
+      .mockReturnValue({ getChaincodeEvents: getChaincodeEventsMock });
+    const gatewayClose = jest.fn();
+    const getGatewaySpy = jest
+      .spyOn(FabricClientAdapter, "getGateway")
+      .mockResolvedValue({
+        getNetwork: getNetworkMock,
+        close: gatewayClose,
+      } as any);
 
+    const received: Array<{
+      model: any;
+      event: string;
+      id: any;
+      args: any[];
+    }> = [];
+    const observer = {
+      refresh: jest.fn(
+        async (model: any, event: string, id: any, ...args: any[]) => {
+          received.push({ model, event, id, args });
+        }
+      ),
+    };
+
+    let resolveInit!: () => void;
+    const initDone = new Promise<void>((resolve) => {
+      resolveInit = resolve;
+    });
     const origInit = FabricClientDispatch.prototype["initialize"] as (
       ...args: any[]
     ) => Promise<void>;
@@ -1557,165 +1572,164 @@ describe("FabricClientAdapter — syntheticEvents: true delivers events end-to-e
         return result;
       });
 
-    adapter.observe({
-      refresh: async (model: any, event: string, id: any) => {
-        received.push({ model, event, id });
-      },
-    });
-
+    adapter.observe(observer as any);
     await initDone;
+
+    for (let i = 0; i < 300; i++) {
+      if (received.length >= events.length) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    return {
+      received,
+      observer,
+      getGatewaySpy,
+      getNetworkMock,
+      getChaincodeEventsMock,
+      stack,
+      gatewayClose,
+    };
   }
 
-  /** Drain pending microtasks so fire-and-forget observer calls settle. */
-  const flush = () => new Promise<void>((r) => setImmediate(r));
+  it("opens a gateway chaincode-event subscription during initialization", async () => {
+    const adapter = newAdapter();
+    const {
+      getGatewaySpy,
+      getNetworkMock,
+      getChaincodeEventsMock,
+    } = await attachObserverWithEvents(adapter, []);
 
-  it("does NOT open a gateway connection during initialization", async () => {
-    const getGatewaySpy = jest
-      .spyOn(FabricClientAdapter, "getGateway")
-      .mockResolvedValue({} as any);
-
-    const adapter = newAdapter({ syntheticEvents: true });
-    (adapter as any).create = jest.fn().mockResolvedValue({});
-
-    const received: any[] = [];
-    await attachObserver(adapter, received);
-
-    expect(getGatewaySpy).not.toHaveBeenCalled();
+    expect(getGatewaySpy).toHaveBeenCalledTimes(1);
+    expect(getNetworkMock).toHaveBeenCalledWith(config.channel);
+    expect(getChaincodeEventsMock).toHaveBeenCalledWith(config.chaincodeName);
+    expect((adapter as any).dispatch).toBeInstanceOf(FabricClientDispatch);
+    expect((adapter as any).dispatch.initialized).toBe(true);
+    expect((adapter as any).dispatch.listeningStack).toBeDefined();
   });
 
-  it("fires a CREATE event for a public model", async () => {
-    const adapter = newAdapter({ syntheticEvents: true });
-    (adapter as any).create = jest.fn().mockResolvedValue({ id: "wallet-1" });
+  it("delivers create, update and delete events from the chaincode stream", async () => {
+    const adapter = newAdapter();
+    const createResult = { id: "wallet-1", token: "T", balance: 1 };
+    const { received } = await attachObserverWithEvents(adapter, [
+      {
+        eventName: "ERC20Wallet_create_Org1MSP",
+        payload: encode({ id: "wallet-1", result: createResult }),
+      },
+      {
+        eventName: "ERC20Wallet_update_Org1MSP",
+        payload: encode({ id: "wallet-1" }),
+      },
+      {
+        eventName: "ERC20Wallet_delete_Org1MSP",
+        payload: encode({ id: "wallet-2" }),
+      },
+    ]);
 
-    const received: Array<{ model: any; event: string; id: any }> = [];
-    await attachObserver(adapter, received);
-
-    const ctx = createObserverContext();
-    await (adapter as any).create(ERC20Wallet, "wallet-1", {}, {}, ctx);
-    await flush();
-
-    expect(received).toHaveLength(1);
-    expect(received[0].event).toBe(OperationKeys.CREATE);
-    expect(received[0].id).toBe("wallet-1");
-    expect(received[0].model).toBe(ERC20Wallet);
-  });
-
-  it("fires an UPDATE event", async () => {
-    const adapter = newAdapter({ syntheticEvents: true });
-    (adapter as any).update = jest.fn().mockResolvedValue({ id: "wallet-2" });
-
-    const received: Array<{ model: any; event: string; id: any }> = [];
-    await attachObserver(adapter, received);
-
-    const ctx = createObserverContext();
-    await (adapter as any).update(ERC20Wallet, "wallet-2", {}, {}, ctx);
-    await flush();
-
-    expect(received).toHaveLength(1);
-    expect(received[0].event).toBe(OperationKeys.UPDATE);
-    expect(received[0].id).toBe("wallet-2");
-  });
-
-  it("fires a DELETE event", async () => {
-    const adapter = newAdapter({ syntheticEvents: true });
-    (adapter as any).delete = jest.fn().mockResolvedValue({ id: "wallet-3" });
-
-    const received: Array<{ model: any; event: string; id: any }> = [];
-    await attachObserver(adapter, received);
-
-    const ctx = createObserverContext();
-    await (adapter as any).delete(ERC20Wallet, "wallet-3", ctx);
-    await flush();
-
-    expect(received).toHaveLength(1);
-    expect(received[0].event).toBe(OperationKeys.DELETE);
-    expect(received[0].id).toBe("wallet-3");
-  });
-
-  it("fires a CREATE event for createAll (bulk)", async () => {
-    const adapter = newAdapter({ syntheticEvents: true });
-    (adapter as any).createAll = jest
-      .fn()
-      .mockResolvedValue([{ id: "a" }, { id: "b" }]);
-
-    const received: Array<{ model: any; event: string; id: any }> = [];
-    await attachObserver(adapter, received);
-
-    const ctx = createObserverContext();
-    await (adapter as any).createAll(
+    expect(received).toHaveLength(3);
+    expect(received.map((r) => r.model)).toEqual([
       ERC20Wallet,
-      ["a", "b"],
-      [{}, {}],
-      {},
-      ctx
+      ERC20Wallet,
+      ERC20Wallet,
+    ]);
+    expect(received.map((r) => r.event)).toEqual([
+      OperationKeys.CREATE,
+      OperationKeys.UPDATE,
+      OperationKeys.DELETE,
+    ]);
+    expect(received.map((r) => r.id)).toEqual([
+      "wallet-1",
+      "wallet-1",
+      "wallet-2",
+    ]);
+    expect(received[0].args[0]).toEqual(createResult);
+  });
+
+  it("delivers bulk createAll, updateAll and deleteAll events from the chaincode stream", async () => {
+    const adapter = newAdapter();
+    const { received } = await attachObserverWithEvents(adapter, [
+      {
+        eventName: "ERC20Wallet_createAll_Org1MSP",
+        payload: encode({ id: ["a", "b"] }),
+      },
+      {
+        eventName: "ERC20Wallet_updateAll_Org1MSP",
+        payload: encode({ id: ["a"] }),
+      },
+      {
+        eventName: "ERC20Wallet_deleteAll_Org1MSP",
+        payload: encode({ id: ["a", "b"] }),
+      },
+    ]);
+
+    expect(received).toHaveLength(3);
+    expect(received.map((r) => r.event)).toEqual([
+      "createAll",
+      "updateAll",
+      "deleteAll",
+    ]);
+    expect(received.map((r) => r.id)).toEqual([["a", "b"], ["a"], ["a", "b"]]);
+    expect(received.every((r) => r.model === ERC20Wallet)).toBe(true);
+  });
+
+  it("delivers events for all six CRUD operations in a single adapter instance", async () => {
+    const adapter = newAdapter();
+    const { received } = await attachObserverWithEvents(adapter, [
+      {
+        eventName: "ERC20Wallet_create_Org1MSP",
+        payload: encode({ id: "c-1" }),
+      },
+      {
+        eventName: "ERC20Wallet_update_Org1MSP",
+        payload: encode({ id: "u-1" }),
+      },
+      {
+        eventName: "ERC20Wallet_delete_Org1MSP",
+        payload: encode({ id: "d-1" }),
+      },
+      {
+        eventName: "ERC20Wallet_createAll_Org1MSP",
+        payload: encode({ id: ["ca-1"] }),
+      },
+      {
+        eventName: "ERC20Wallet_updateAll_Org1MSP",
+        payload: encode({ id: ["ua-1"] }),
+      },
+      {
+        eventName: "ERC20Wallet_deleteAll_Org1MSP",
+        payload: encode({ id: ["da-1"] }),
+      },
+    ]);
+
+    expect(received).toHaveLength(6);
+    expect(received.map((r) => r.event)).toEqual([
+      OperationKeys.CREATE,
+      OperationKeys.UPDATE,
+      OperationKeys.DELETE,
+      "createAll",
+      "updateAll",
+      "deleteAll",
+    ]);
+    expect(received.every((r) => r.model === ERC20Wallet)).toBe(true);
+  });
+
+  it("closes the chaincode-event subscription and gateway on adapter shutdown", async () => {
+    const adapter = newAdapter();
+    const { stack, gatewayClose, received } = await attachObserverWithEvents(
+      adapter,
+      [
+        {
+          eventName: "ERC20Wallet_create_Org1MSP",
+          payload: encode({ id: "c-1" }),
+        },
+      ]
     );
-    await flush();
-
     expect(received).toHaveLength(1);
-    expect(received[0].event).toBe(OperationKeys.CREATE);
-    expect(received[0].id).toEqual(["a", "b"]);
-  });
 
-  it("fires an UPDATE event for updateAll (bulk)", async () => {
-    const adapter = newAdapter({ syntheticEvents: true });
-    (adapter as any).updateAll = jest.fn().mockResolvedValue([{ id: "a" }]);
+    await adapter.shutdown();
 
-    const received: Array<{ model: any; event: string; id: any }> = [];
-    await attachObserver(adapter, received);
-
-    const ctx = createObserverContext();
-    await (adapter as any).updateAll(ERC20Wallet, ["a"], [{}], {}, ctx);
-    await flush();
-
-    expect(received).toHaveLength(1);
-    expect(received[0].event).toBe(OperationKeys.UPDATE);
-    expect(received[0].id).toEqual(["a"]);
-  });
-
-  it("fires a DELETE event for deleteAll (bulk)", async () => {
-    const adapter = newAdapter({ syntheticEvents: true });
-    (adapter as any).deleteAll = jest
-      .fn()
-      .mockResolvedValue([{ id: "a" }, { id: "b" }]);
-
-    const received: Array<{ model: any; event: string; id: any }> = [];
-    await attachObserver(adapter, received);
-
-    const ctx = createObserverContext();
-    await (adapter as any).deleteAll(ERC20Wallet, ["a", "b"], ctx);
-    await flush();
-
-    expect(received).toHaveLength(1);
-    expect(received[0].event).toBe(OperationKeys.DELETE);
-    expect(received[0].id).toEqual(["a", "b"]);
-  });
-
-  it("delivers events for all six CRUD methods in a single adapter instance", async () => {
-    const adapter = newAdapter({ syntheticEvents: true });
-
-    (adapter as any).create = jest.fn().mockResolvedValue({ id: "c-1" });
-    (adapter as any).update = jest.fn().mockResolvedValue({ id: "u-1" });
-    (adapter as any).delete = jest.fn().mockResolvedValue({ id: "d-1" });
-    (adapter as any).createAll = jest.fn().mockResolvedValue([{ id: "ca-1" }]);
-    (adapter as any).updateAll = jest.fn().mockResolvedValue([{ id: "ua-1" }]);
-    (adapter as any).deleteAll = jest.fn().mockResolvedValue([{ id: "da-1" }]);
-
-    const received: Array<{ event: string }> = [];
-    await attachObserver(adapter, received);
-
-    const ctx = createObserverContext();
-    await (adapter as any).create(ERC20Wallet, "c-1", {}, {}, ctx);
-    await (adapter as any).update(ERC20Wallet, "u-1", {}, {}, ctx);
-    await (adapter as any).delete(ERC20Wallet, "d-1", ctx);
-    await (adapter as any).createAll(ERC20Wallet, ["ca-1"], [{}], {}, ctx);
-    await (adapter as any).updateAll(ERC20Wallet, ["ua-1"], [{}], {}, ctx);
-    await (adapter as any).deleteAll(ERC20Wallet, ["da-1"], ctx);
-    await flush();
-
-    const events = received.map((r) => r.event);
-    expect(events).toContain(OperationKeys.CREATE);
-    expect(events).toContain(OperationKeys.UPDATE);
-    expect(events).toContain(OperationKeys.DELETE);
-    expect(events).toHaveLength(6);
+    expect(stack.close).toHaveBeenCalledTimes(1);
+    expect(gatewayClose).toHaveBeenCalledTimes(1);
+    expect((adapter as any).dispatch.initialized).toBe(false);
+    expect((adapter as any).dispatch.listeningStack).toBeUndefined();
   });
 });

@@ -23,7 +23,7 @@ import { ERC20Events } from "../../shared/erc20/erc20-constants";
 
 /**
  * @description ERC20 token contract base for Hyperledger Fabric
- * @summary Implements ERC20-like token logic using repositories and adapters, providing standard token operations such as balance queries, transfers, approvals, minting and burning.
+ * @summary Implements ERC20-like token logic using repositories and adapters, providing standard token operations such as balance queries, transfers, approvals, minting and burning. Custom Transfer and Approval events are awaited inside the transaction event scope so they participate in deterministic per-transaction event emission.
  * @param {string} name - The contract name used to scope token identity
  * @note https://eips.ethereum.org/EIPS/eip-20
  * @return {void}
@@ -77,7 +77,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
 
   @Transaction(false)
   async TokenName(context: Context): Promise<string> {
-    const { ctx } = await this.logCtx([context], this.TokenName);
+    const { ctx } = await this.logCtx([context], this.TokenName, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -95,7 +95,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
    */
   @Transaction(false)
   async Symbol(context: Context): Promise<string> {
-    const { ctx } = await this.logCtx([context], this.TokenName);
+    const { ctx } = await this.logCtx([context], this.TokenName, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -114,7 +114,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
    */
   @Transaction(false)
   async Decimals(context: Context): Promise<number> {
-    const { ctx } = await this.logCtx([context], this.TokenName);
+    const { ctx } = await this.logCtx([context], this.TokenName, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -132,7 +132,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
    */
   @Transaction(false)
   async TotalSupply(context: Context): Promise<number> {
-    const { ctx } = await this.logCtx([context], this.TokenName);
+    const { ctx } = await this.logCtx([context], this.TokenName, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -153,21 +153,27 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
   }
 
   /**
-   * BalanceOf returns the balance of the given account.
-   *
-   * @param {Context} ctx the transaction context
-   * @param {String} owner The owner from which the balance will be retrieved
-   * @returns {Number} Returns the account balance
+   * @description BalanceOf returns the balance of the given account.
+   * @summary Reads the wallet record for the account; returns 0 when the wallet does not exist (for example an address that has never held tokens).
+   * @param {Context} context - The transaction context
+   * @param {String} owner - The owner from which the balance will be retrieved
+   * @returns {Promise<Number>} Returns the account balance, or 0 when no wallet exists
+   * @throws {Error} Propagates non-NotFound repository read errors
    */
   @Transaction(false)
   async BalanceOf(context: Context, owner: string): Promise<number> {
-    const { ctx } = await this.logCtx([context], this.TokenName);
+    const { ctx } = await this.logCtx([context], this.TokenName, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
-    const wallet = await this.walletRepository.read(owner, ctx);
+    try {
+      const wallet = await this.walletRepository.read(owner, ctx);
 
-    return wallet.balance;
+      return wallet.balance;
+    } catch (e: unknown) {
+      if (e instanceof NotFoundError) return 0;
+      throw e;
+    }
   }
 
   /**
@@ -187,7 +193,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
     value: number
   ): Promise<boolean> {
     // Check contract options are already set first to execute the function
-    const { ctx } = await this.logCtx([context], this.Transfer);
+    const { ctx } = await this.logCtx([context], this.Transfer, true);
     await this.CheckInitialized(ctx as any);
 
     const from = ctx.identity.getID();
@@ -217,7 +223,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
     value: number
   ): Promise<boolean> {
     // Check contract options are already set first to execute the function
-    const { ctx } = await this.logCtx([context], this.BurnFrom);
+    const { ctx } = await this.logCtx([context], this.BurnFrom, true);
     await this.CheckInitialized(ctx as any);
 
     // Retrieve the allowance of the spender
@@ -336,15 +342,18 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
     // Emit the Transfer event
     const transferEvent = { from, to, value: value };
 
-    this.repo
-      .refresh(
+    try {
+      await this.repo.refresh(
         ERC20Token as any,
         ERC20Events.TRANSFER,
         "",
+        "",
         transferEvent,
         ctx as unknown as FabricContractContext
-      )
-      .catch((e) => log.error(`Failed to notify transfer: ${e}`));
+      );
+    } catch (e: unknown) {
+      log.error(`Failed to notify transfer: ${e}`);
+    }
 
     return true;
   }
@@ -364,7 +373,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
     spender: string,
     value: number
   ): Promise<boolean> {
-    const { ctx, ctxArgs } = await this.logCtx([context], this.Approve);
+    const { ctx, ctxArgs } = await this.logCtx([context], this.Approve, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -394,9 +403,10 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
 
     // Emit the Approval event
     const approvalEvent = { owner, spender, value: value };
-    this.repo.refresh(
+    await this.repo.refresh(
       ERC20Token as any,
       ERC20Events.APPROVAL,
+      "",
       "",
       approvalEvent,
       ctx as unknown as FabricContractContext
@@ -419,7 +429,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
     owner: string,
     spender: string
   ): Promise<number> {
-    const { ctx } = await this.logCtx([context], this.Allowance);
+    const { ctx } = await this.logCtx([context], this.Allowance, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -463,7 +473,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
    */
   @Transaction()
   async Initialize(context: Context, token: ERC20Token) {
-    const { ctx } = await this.logCtx([context], this.Initialize);
+    const { ctx } = await this.logCtx([context], this.Initialize, true);
     // Check contract options are not already set, client is not authorized to change them once intitialized
     const tokens = await this.tokenRepository.select().execute(ctx);
     if (tokens.length > 0) {
@@ -482,7 +492,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
   // Checks that contract options have been already initialized
   @Transaction(false)
   async CheckInitialized(context: Context) {
-    const { ctx } = await this.logCtx([context], this.CheckInitialized);
+    const { ctx } = await this.logCtx([context], this.CheckInitialized, true);
     const tokens = await this.tokenRepository.select().execute(ctx);
     if (tokens.length == 0) {
       throw new NotInitializedError(
@@ -501,7 +511,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
   @Owner()
   @Transaction()
   async Mint(context: Context, amount: number): Promise<void> {
-    const { ctx } = await this.logCtx([context], this.Mint);
+    const { ctx } = await this.logCtx([context], this.Mint, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -547,9 +557,10 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
     const transferEvent = { from: "0x0", to: minter, value: amount };
     const eventHandler =
       this.repo.ObserverHandler() as FabricContractRepositoryObservableHandler;
-    eventHandler.updateObservers(
+    await eventHandler.updateObservers(
       ERC20Token,
       ERC20Events.TRANSFER,
+      "",
       "",
       transferEvent,
       ctx as unknown as FabricContractContext
@@ -566,7 +577,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
   @Owner()
   @Transaction()
   async Burn(context: Context, amount: number): Promise<void> {
-    const { log, ctx } = await this.logCtx([context], this.Burn);
+    const { log, ctx } = await this.logCtx([context], this.Burn, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -594,9 +605,10 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
     const transferEvent = { from: minter, to: "0x0", value: amount };
     const eventHandler =
       this.repo.ObserverHandler() as FabricContractRepositoryObservableHandler;
-    eventHandler.updateObservers(
+    await eventHandler.updateObservers(
       ERC20Token,
       ERC20Events.TRANSFER,
+      "",
       "",
       transferEvent,
       ctx as unknown as FabricContractContext
@@ -618,7 +630,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
     account: string,
     amount: number
   ): Promise<void> {
-    const { log, ctx } = await this.logCtx([context], this.BurnFrom);
+    const { log, ctx } = await this.logCtx([context], this.BurnFrom, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -644,9 +656,10 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
     const transferEvent = { from: account, to: "0x0", value: amount };
     const eventHandler =
       this.repo.ObserverHandler() as FabricContractRepositoryObservableHandler;
-    eventHandler.updateObservers(
+    await eventHandler.updateObservers(
       ERC20Token,
       ERC20Events.TRANSFER,
+      "",
       "",
       transferEvent,
       ctx as unknown as FabricContractContext
@@ -661,7 +674,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
    */
   @Transaction(false)
   async ClientAccountBalance(context: Context): Promise<number> {
-    const { ctx } = await this.logCtx([context], this.TokenName);
+    const { ctx } = await this.logCtx([context], this.TokenName, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 
@@ -682,7 +695,7 @@ export abstract class FabricERC20Contract extends FabricCrudContract<ERC20Wallet
   // Users can use this function to get their own account id, which they can then give to others as the payment address
   @Transaction(false)
   async ClientAccountID(context: Context) {
-    const { ctx } = await this.logCtx([context], this.ClientAccountID);
+    const { ctx } = await this.logCtx([context], this.ClientAccountID, true);
     // Check contract options are already set first to execute the function
     await this.CheckInitialized(ctx as any);
 

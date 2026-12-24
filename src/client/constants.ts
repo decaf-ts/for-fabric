@@ -12,5 +12,4 @@ export const DefaultFabricClientFlags: FabricClientFlags = Object.assign({
   allowContextTransientMap: false,
   rebuildWithTransient: true,
   encryptTransient: false,
-  syntheticEvents: true,
 }) as any;
