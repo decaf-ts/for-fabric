@@ -14,6 +14,8 @@ npm install @decaf-ts/for-fabric
 
 Peer/runtime packages (`@hyperledger/fabric-gateway`, `fabric-contract-api`, `fabric-network`, `fabric-ca-client`, `fabric-common`, `fabric-shim`, `@grpc/grpc-js`) are peer dependencies installed by the application or chaincode package.
 
+CLI/build tooling (`@rollup/plugin-commonjs`, `@rollup/plugin-node-resolve`, `@rollup/plugin-replace`, `commander`, `pkcs11js`, `rollup`, `typescript`) is listed under `optionalDependencies`; install the optional packages needed for contract compilation and the `for-fabric` CLI (`lib/cjs/bin/cli.cjs`) when using those workflows. `pkcs11js` is only required when using PKCS#11-backed crypto.
+
 ## Client-side usage
 
 ### Connecting to a Fabric network
@@ -360,6 +362,7 @@ Use `@decaf-ts/for-fabric/contracts/bootstrap` at contract entrypoints/tests; im
 - **`FabricClientStatement` / `FabricClientPaginator` are internal:** use `repo.statement(...)`/repo pagination methods instead of importing them from the client entrypoint.
 - **`logFor` is not a FabricCrudContract method.** Use `ContractLogger` or the protected `logCtx`/`log` helpers inside contracts.
 - **Model decorators:** use Decaf `@model()`, `@table()`, `@pk()`, `@column()`, not `@id()`/`@property()`.
+- **`generateModelIndexes` throws `IndexError`:** it appends the primary key as a tie-breaker to `defaultQuery` indexes (using the last field's sort direction) and then validates the declarations with `validateGeneratedIndexes`; duplicate fields introduced by the tie-breaker or model metadata therefore fail fast instead of producing an invalid index file. `generateIndexes` also rejects duplicate generated fields directly.
 - **Flavour:** `FabricFlavour` is `"hlf-fabric"` (not `"fabric"`). Use `@uses(FabricFlavour)` from `@decaf-ts/decoration`.
 - **Client raw statements:** `FabricClientRepository` sets `allowRawStatements: false`; use prepared methods. The chaincode-side `FabricContractRepository` allows raw statements.
 - **CreatedBy fields in chaincode** need `ctx.identity`/`clientIdentity`; missing identity throws `UnsupportedError`.

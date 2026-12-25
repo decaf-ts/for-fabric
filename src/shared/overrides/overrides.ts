@@ -1,8 +1,11 @@
 import { Model } from "@decaf-ts/decorator-validation";
 import { Constructor, Metadata } from "@decaf-ts/decoration";
 import { FabricModelKeys } from "../constants";
-import { SegregatedModel } from "../types";
-import { DBKeys, InternalError } from "@decaf-ts/db-decorators";
+import {
+  InternalError,
+  registerSegregateClassifier,
+  type SegregateClassifierContext,
+} from "@decaf-ts/db-decorators";
 import {
   ChaincodeMetadata,
   CollectionResolver,
@@ -23,74 +26,51 @@ Model.prototype.isPrivate = function isPrivate<M extends Model>(
   return Model.isPrivate(this.constructor as Constructor<M>);
 };
 
-Model.prototype.segregate = function segregate<M extends Model>(
-  this: M
-): SegregatedModel<M> {
-  return Model.segregate(this);
-};
-
-(Model as any).segregate = function segregate<M extends Model>(
-  model: M
-): SegregatedModel<M> {
-  if (!Model.isTransient(model)) return { model: model };
-  const decoratedProperties =
-    Metadata.getAttributes(model.constructor as any) || [];
-
-  const transientProps = Metadata.get(
-    model.constructor as any,
-    DBKeys.TRANSIENT
-  );
-  const privateProperties = Metadata.get(
-    model.constructor as any,
-    FabricModelKeys.PRIVATE
-  );
-  const sharedProperties = Metadata.get(
-    model.constructor as any,
-    FabricModelKeys.SHARED
-  );
-
-  const result: SegregatedModel<M> = {
-    model: {} as Record<keyof M, any>,
-    public: {} as Record<keyof M, any>,
-    transient: {} as Record<keyof M, any>,
-    privates: {} as Record<keyof M, any>,
-    shared: {} as Record<keyof M, any>,
-  };
-
-  const transientKeys = Object.keys(transientProps || {});
-  const privateKeys = Object.keys(privateProperties || {});
-  const sharedKeys = Object.keys(sharedProperties || {});
-
-  // const pkKey = Model.pk(model.constructor as any);
-  for (const key of decoratedProperties) {
-    const value = model[key as keyof M];
-    const isTransient = transientKeys.includes(key);
-    const isPublic = !isTransient;
-    const isPrivate = privateKeys.includes(key);
-    const isShared = sharedKeys.includes(key);
-    // const isPrimaryKey = key === pkKey;
-
-    if (isTransient || isPrivate || isShared) {
-      result.transient = result.transient || ({} as any);
-      (result.transient as any)[key] = value;
-    }
-    if (isPrivate) {
-      result.privates = result.privates || ({} as any);
-      (result.privates as any)[key] = value;
-    }
-    if (isShared) {
-      result.shared = result.shared || ({} as any);
-      (result.shared as any)[key] = value;
-    }
-    if (isPublic) {
-      result.public = (result.public || {}) as any;
-      (result.public as any)[key] = value;
-    }
+/**
+ * @description Registers the Fabric segregation classifier.
+ * @summary Extends `Model.segregate` with the Fabric-owned `public`,
+ * `privates`, and `shared` buckets while keeping the single-pass segregation
+ * loop owned by `@decaf-ts/db-decorators`. For each decorated property, a
+ * non-transient value is added to `public`; properties decorated with
+ * `@privateData` also populate `privates`; properties decorated with
+ * `@sharedData` also populate `shared`. Fabric no longer replaces
+ * `Model.prototype.segregate` or `Model.segregate`.
+ * @function registerSegregateClassifier
+ * @memberOf module:for-fabric.shared
+ */
+registerSegregateClassifier<{ privateKeys: string[]; sharedKeys: string[] }>(
+  "fabric",
+  {
+    buckets: ["public", "privates", "shared"],
+    prepare: (model: any) => {
+      const privateProperties = Metadata.get(
+        model.constructor as any,
+        FabricModelKeys.PRIVATE
+      );
+      const sharedProperties = Metadata.get(
+        model.constructor as any,
+        FabricModelKeys.SHARED
+      );
+      return {
+        privateKeys: Object.keys(privateProperties || {}),
+        sharedKeys: Object.keys(sharedProperties || {}),
+      };
+    },
+    classify: (
+      { property, value, isTransient }: SegregateClassifierContext,
+      state
+    ) => {
+      const prop = String(property);
+      const isPrivate = state.privateKeys.includes(prop);
+      const isShared = state.sharedKeys.includes(prop);
+      const buckets: Record<string, any> = {};
+      if (!isTransient) buckets.public = value;
+      if (isPrivate) buckets.privates = value;
+      if (isShared) buckets.shared = value;
+      return Object.keys(buckets).length ? buckets : undefined;
+    },
   }
-
-  result.model = Model.build(result.public, model.constructor.name);
-  return result as SegregatedModel<M>;
-}.bind(Model);
+);
 
 (Model as any).isPrivate = function isPrivate<M extends Model>(
   model: M | Constructor<M>

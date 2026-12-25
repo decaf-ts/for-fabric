@@ -73,11 +73,9 @@
     "./lib/esm/shared/overrides/index.js",
     "./lib/esm/shared/overrides/overrides.js",
     "./lib/esm/shared/index.js",
-    "./lib/esm/contracts/overrides.js",
     "./lib/cjs/shared/overrides/index.cjs",
     "./lib/cjs/shared/overrides/overrides.cjs",
-    "./lib/cjs/shared/index.cjs",
-    "./lib/cjs/contracts/overrides.cjs"
+    "./lib/cjs/shared/index.cjs"
   ],
   "scripts": {
     "do-install": "NPM_TOKEN=$(cat .npmtoken) npm install && cd deployment && npm run do-install",
@@ -208,7 +206,13 @@
     "fabric-shim": "^2.5.8"
   },
   "optionalDependencies": {
-    "pkcs11js": "^2.1.7"
+    "@rollup/plugin-commonjs": "^28.0.9",
+    "@rollup/plugin-node-resolve": "^16.0.3",
+    "@rollup/plugin-replace": "^6.0.3",
+    "commander": "^15.1.0",
+    "pkcs11js": "^2.1.7",
+    "rollup": "^4.68.4",
+    "typescript": "^5.9.3"
   },
   "overrides": {
     "@decaf-ts/core": "$@decaf-ts/core",

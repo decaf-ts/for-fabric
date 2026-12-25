@@ -8,7 +8,7 @@
    - `FabricClientDispatch` handles synthetic events (default) or real chaincode event subscriptions; `FabricClientContext` carries Fabric client flags.
    - Internal `FabricClientStatement` / `FabricClientPaginator` implement client-side query/pagination (used by the adapter/repository; not re-exported from the client entrypoint).
    - Identity/CA services: `FabricIdentityService`, `FabricEnrollmentService`, `RegistrationRequestBuilder`, plus file helpers in `fabric-fs` (`readFile`, `getIdentity`, `getSigner`, `getCAUser`, `getFirstDirFileName`, ...).
-   - Index/collection generators: `generateModelIndexes`, `generateModelDesignDocs`, `collectionFor`, `privateCollectionFor`, `sharedCollectionFor`, `writeIndexes`, `writeDesignDocs`, `writeCollections`.
+   - Index/collection generators: `generateModelIndexes` (appends the PK tie-breaker to `defaultQuery` indexes, then validates the result with `validateGeneratedIndexes`, throwing `IndexError` on duplicate generated fields), `generateModelDesignDocs`, `collectionFor`, `privateCollectionFor`, `sharedCollectionFor`, `writeIndexes`, `writeDesignDocs`, `writeCollections`.
 
 2. **Shared** (`@decaf-ts/for-fabric/shared`, also re-exported from the root):
    - `FabricFlavour` (`"hlf-fabric"`), `FabricModelKeys`, `PeerConfig`, `CAConfig`, `FabricFlags`, `FabricClientFlags`, `SegregatedModel`.

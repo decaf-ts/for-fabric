@@ -1,6 +1,7 @@
 import { TLSOptions } from "fabric-ca-client";
 import { ClientIdentity } from "fabric-shim-api";
 import { Model } from "@decaf-ts/decorator-validation";
+import type { SegregationResult } from "@decaf-ts/db-decorators";
 import { AdapterFlags } from "@decaf-ts/core";
 import { Logger } from "@decaf-ts/logging";
 
@@ -116,13 +117,16 @@ export interface Credentials {
   password?: string;
 }
 
-export type SegregatedModel<M extends Model> = {
-  model: M;
-  public?: Record<keyof M, any>;
-  transient?: Record<keyof M, any>;
-  privates?: Record<string, Record<keyof M, any>>;
-  shared?: Record<string, Record<keyof M, any>>;
-};
+/**
+ * @description Fabric-aware segregation result for a model.
+ * @summary Alias of `SegregationResult` from `@decaf-ts/db-decorators`,
+ * augmented with the Fabric `public`, `privates`, and `shared` buckets
+ * registered by the Fabric segregation classifier.
+ * @template M The model type being segregated.
+ * @typedef SegregatedModel
+ * @memberOf module:for-fabric.shared
+ */
+export type SegregatedModel<M extends Model> = SegregationResult<M>;
 
 export type FabricFlags<LOG extends Logger = Logger> = AdapterFlags<LOG> & {
   segregated?: string;

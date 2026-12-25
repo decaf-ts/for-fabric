@@ -92,6 +92,7 @@ import { FabricContractPaginator } from "./FabricContractPaginator";
 import { MissingContextError } from "../shared/errors";
 import { SegregatedModel } from "../shared/index";
 import { FabricContractDispatch } from "./FabricContractDispatch";
+import { registerFabricUuidDecoration } from "./overrides";
 
 export type FabricContextualizedArgs<
   ARGS extends any[] = any[],
@@ -2599,7 +2600,7 @@ export class FabricContractAdapter extends CouchDBAdapter<
 
   /**
    * @description Static method for decoration overrides
-   * @summary Overrides/extends decaf decoration with Fabric-specific functionality
+   * @summary Overrides and extends decaf decoration with Fabric-specific functionality. It registers the Fabric `createdBy`, `updatedBy`, column, table, and `ValidationKeys.DATE` decorators; the DATE extension now applies its `fabric-contract-api` `Property(prop, "string:date")` metadata through `.apply()`. It also calls {@link registerFabricUuidDecoration} so `@uuid` resolves to the Fabric-scoped UUID strategy.
    * @static
    * @override
    * @return {void}
@@ -2637,11 +2638,12 @@ export class FabricContractAdapter extends CouchDBAdapter<
 
     Decoration.flavouredAs(FabricFlavour)
       .for(ValidationKeys.DATE)
-      .extend(function fabricProperty() {
-        return (target: any, prop?: any) => {
-          Property(prop, "string:date")(target, prop);
-        };
-      });
+      .extend(function fabricDate(target: any, prop?: any) {
+        Property(prop, "string:date")(target, prop);
+      } as any)
+      .apply();
+
+    registerFabricUuidDecoration();
 
     Decoration.flavouredAs(FabricFlavour)
       .for(PersistenceKeys.TABLE)

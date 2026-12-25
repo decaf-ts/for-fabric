@@ -4,10 +4,17 @@ import {
   CouchDBDesignDoc,
   generateIndexes,
   generateViews,
+  validateGeneratedIndexes,
 } from "@decaf-ts/for-couchdb";
 import { Model, ModelConstructor } from "@decaf-ts/decorator-validation";
 import type { Logger } from "@decaf-ts/logging";
 
+/**
+ * @description Alias for a generated CouchDB index request
+ * @summary Re-exports `CreateIndexRequest` under a shorter name for Fabric index artifacts.
+ * @typedef {CreateIndexRequest} Index
+ * @memberOf module:for-fabric.client
+ */
 export type Index = CreateIndexRequest;
 
 function resolvePrimaryKeyField<M extends Model>(
@@ -91,13 +98,26 @@ function ensureDirectoryExistence(filePath: string) {
   fs.mkdirSync(dirname);
 }
 
+/**
+ * @description Generates validated CouchDB indexes for a Fabric model
+ * @summary Calls `generateIndexes` for the model, appends the model's primary key as a tie-breaker to `defaultQuery` indexes that do not already include it (using the last field's sort direction), then validates the final declarations with `validateGeneratedIndexes`. Duplicate fields introduced by the PK tie-breaker or model metadata therefore fail fast with `IndexError` instead of producing an invalid index file.
+ * @template M - The model type
+ * @param {Constructor<M>} m - The model constructor to generate indexes for
+ * @param {Logger} log - Logger used when the model has no resolvable primary key
+ * @returns {Index[]} The validated generated index declarations
+ * @throws {IndexError} When a generated index repeats a field after the PK tie-breaker is applied
+ * @function generateModelIndexes
+ * @memberOf module:for-fabric.client
+ */
 export function generateModelIndexes<M extends Model>(
   m: Constructor<M>,
   log: Logger
 ): Index[] {
   const indexes = generateIndexes([m]);
   const pkField = resolvePrimaryKeyField(m, log);
-  return withDefaultQueryPkTieBreaker(indexes, pkField || "");
+  const result = withDefaultQueryPkTieBreaker(indexes, pkField || "");
+  validateGeneratedIndexes(result);
+  return result;
 }
 
 export function generateModelDesignDocs<M extends Model>(
