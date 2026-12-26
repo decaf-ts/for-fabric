@@ -1,4 +1,3 @@
-import "@decaf-ts/core";
 import {
   CouchDBAdapter,
   CouchDBKeys,
@@ -93,6 +92,7 @@ import { MissingContextError } from "../shared/errors";
 import { SegregatedModel } from "../shared/index";
 import { FabricContractDispatch } from "./FabricContractDispatch";
 import { registerFabricUuidDecoration } from "./overrides";
+import { mirroredAt } from "../shared/introspection";
 
 export type FabricContextualizedArgs<
   ARGS extends any[] = any[],
@@ -2323,7 +2323,7 @@ export class FabricContractAdapter extends CouchDBAdapter<
     clazz: Constructor<M>,
     ctx: FabricContractContext
   ): void {
-    const mirrorMeta = Model.mirroredAt(clazz);
+    const mirrorMeta = mirroredAt(clazz);
     if (!mirrorMeta) return;
     if (!this.shouldAllowMirroring(ctx)) return;
     if (mirrorMeta.allow && !mirrorMeta.allow(this, ctx)) return;

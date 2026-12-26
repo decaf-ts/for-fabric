@@ -70,12 +70,8 @@
   "sideEffects": [
     "./lib/esm/contracts/bootstrap.js",
     "./lib/cjs/contracts/bootstrap.cjs",
-    "./lib/esm/shared/overrides/index.js",
-    "./lib/esm/shared/overrides/overrides.js",
-    "./lib/esm/shared/index.js",
-    "./lib/cjs/shared/overrides/index.cjs",
-    "./lib/cjs/shared/overrides/overrides.cjs",
-    "./lib/cjs/shared/index.cjs"
+    "./lib/esm/contracts/fabric-overrides.js",
+    "./lib/cjs/contracts/fabric-overrides.cjs"
   ],
   "scripts": {
     "do-install": "NPM_TOKEN=$(cat .npmtoken) npm install && cd deployment && npm run do-install",

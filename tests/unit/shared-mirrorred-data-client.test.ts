@@ -16,6 +16,9 @@ import {
 import { uses } from "@decaf-ts/decoration";
 import { FabricFlavour } from "../../src/index";
 import { FabricClientFlags } from "../../src/client/types";
+import { installFabricShared } from "../../src/shared/extensions";
+
+installFabricShared();
 
 Logging.setConfig({ level: LogLevel.debug });
 

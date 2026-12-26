@@ -4,6 +4,7 @@ import { Model } from "@decaf-ts/decorator-validation";
 import { InternalError } from "@decaf-ts/db-decorators";
 import { CollectionResolver } from "../../shared/index";
 import { writeDesignDocs } from "../indexes/generation";
+import { collectionsFor, mirroredAt } from "../../shared/introspection";
 
 //
 // export type FabricCollection = {
@@ -137,7 +138,7 @@ export async function extractCollections<M extends Model>(
   mirror: boolean = false,
   ownerOverride?: string
 ) {
-  let { privateCols, sharedCols } = Model.collectionsFor(m);
+  let { privateCols, sharedCols } = collectionsFor(m);
 
   function resolveCollection(arg: string | CollectionResolver): string {
     try {
@@ -183,7 +184,7 @@ export async function extractCollections<M extends Model>(
     overrides?.sharedCols || {}
   );
 
-  const mirrorMeta = mirror ? Model.mirroredAt(m) : undefined;
+  const mirrorMeta = mirror ? mirroredAt(m) : undefined;
 
   const privates = ownerList
     .map((mspId) =>

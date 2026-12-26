@@ -19,6 +19,7 @@ import { FabricClientDispatch } from "../../src/client/FabricClientDispatch";
 import { FabricClientRepository } from "../../src/client/FabricClientRepository";
 import { FabricModelKeys } from "../../src/shared/constants";
 import { mirror, submission } from "../../src/shared/decorators";
+import * as introspection from "../../src/shared/introspection";
 import type { PeerConfig } from "../../src/shared/types";
 
 jest.mock("@hyperledger/fabric-gateway", () => ({
@@ -1069,14 +1070,16 @@ describe("FabricClientAdapter", () => {
       const ctx = createContext();
       ctx.accumulate({ allowMirroring: true });
 
-      const mirroredAtSpy = jest.spyOn(Model, "mirroredAt").mockReturnValue({
-        mspId: "Org1MSP",
-        resolver: "mirror-collection",
-        allow: (mirroringAdapter) => {
-          expect(mirroringAdapter).toBe(adapter);
-          return true;
-        },
-      } as any);
+      const mirroredAtSpy = jest
+        .spyOn(introspection, "mirroredAt")
+        .mockReturnValue({
+          mspId: "Org1MSP",
+          resolver: "mirror-collection",
+          allow: (mirroringAdapter) => {
+            expect(mirroringAdapter).toBe(adapter);
+            return true;
+          },
+        } as any);
 
       adapter.prepare(new ERC20Wallet({ id: "mirror-id" } as any), ctx);
 
@@ -1091,14 +1094,16 @@ describe("FabricClientAdapter", () => {
       const ctx = createContext();
       ctx.accumulate({ allowMirroring: true });
 
-      const mirroredAtSpy = jest.spyOn(Model, "mirroredAt").mockReturnValue({
-        mspId: "Org1MSP",
-        resolver: "mirror-collection",
-        allow: (mirroringAdapter) => {
-          expect(mirroringAdapter).toBe(adapter);
-          return false;
-        },
-      } as any);
+      const mirroredAtSpy = jest
+        .spyOn(introspection, "mirroredAt")
+        .mockReturnValue({
+          mspId: "Org1MSP",
+          resolver: "mirror-collection",
+          allow: (mirroringAdapter) => {
+            expect(mirroringAdapter).toBe(adapter);
+            return false;
+          },
+        } as any);
 
       adapter.prepare(new ERC20Wallet({ id: "mirror-id" } as any), ctx);
 

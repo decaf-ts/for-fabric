@@ -1,4 +1,3 @@
-import "./overrides";
 import {
   Repository,
   ObserverHandler,
@@ -33,6 +32,7 @@ import {
   applySegregationFlags,
   extractMspId,
 } from "../shared/decorators";
+import { collectionsFor } from "../shared/introspection";
 
 /**
  * @description Repository for Hyperledger Fabric chaincode models
@@ -312,7 +312,7 @@ export class FabricContractRepository<M extends Model> extends Repository<
     );
 
     const msp = extractMspId(ctx.identity);
-    const { privateCols, sharedCols } = Model.collectionsFor(this.class);
+    const { privateCols, sharedCols } = collectionsFor(this.class);
     const collections = [
       ...new Set(
         await Promise.all(

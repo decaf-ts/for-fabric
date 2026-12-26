@@ -1,5 +1,6 @@
 import { it } from "@decaf-ts/for-testing";
-import "../../src/shared/overrides";
+import { installFabricShared } from "../../src/shared/extensions";
+installFabricShared();
 import {
   Condition,
   MethodQueryBuilder,

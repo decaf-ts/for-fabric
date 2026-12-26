@@ -23,6 +23,7 @@ import {
 import { CouchDBKeys } from "@decaf-ts/for-couchdb";
 import { FabricClientPaginator } from "./FabricClientPaginator";
 import { QueryResultTooLargeError } from "../shared/errors";
+import { mirroredAt } from "../shared/introspection";
 
 /**
  * @description Repository implementation for Fabric client operations
@@ -542,11 +543,11 @@ export class FabricClientRepository<
   }
 
   private ensureLegacyMirrorFlag(ctx: ContextOf<A>, model: M): void {
-    const mirrorMeta = Model.mirroredAt(model);
+    const mirrorMeta = mirroredAt(model);
     if (!mirrorMeta) return;
     if (!ctx.get("allowMirroring")) return;
     if (mirrorMeta.allow && !mirrorMeta.allow(this.adapter, ctx as any)) return;
-    if (Model.mirroredAt(model)) {
+    if (mirroredAt(model)) {
       ctx.accumulate({ legacy: true });
     }
   }

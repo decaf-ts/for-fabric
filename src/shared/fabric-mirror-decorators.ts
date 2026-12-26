@@ -27,6 +27,8 @@ import {
   extractMspId,
 } from "./fabric-decorators";
 import { shouldAllowMirrorExecution } from "./fabric-decorator-helpers";
+import { ownerOf } from "./introspection";
+import { installFabricShared } from "./extensions";
 
 export type MirrorCondition = (msp: string) => boolean;
 export type MirrorAllowFunction = (
@@ -50,7 +52,7 @@ export async function evalMirrorMetadata<M extends Model>(
   if (typeof collection !== "string") {
     try {
       const owner =
-        Model.ownerOf(model) || ctx.get("stub").getCreator().toString();
+        ownerOf(model) || ctx.get("stub").getCreator().toString();
       if (resolver && typeof resolver === "function")
         collection = await resolver(model, owner, ctx);
     } catch (e: unknown) {
@@ -301,6 +303,7 @@ export function mirror(
   conditionOrAllow?: MirrorCondition | MirrorAllowFunction,
   allow?: MirrorAllowFunction
 ): (target: any, key?: any) => any {
+  installFabricShared();
   const isConditionOnly =
     typeof mspIdOrCondition !== "string" && Boolean(mspIdOrCondition);
   const mspId = isConditionOnly

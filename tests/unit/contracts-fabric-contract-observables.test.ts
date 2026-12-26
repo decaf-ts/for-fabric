@@ -1,6 +1,7 @@
 import { it } from "@decaf-ts/for-testing";
 import "reflect-metadata";
-import "../../src/shared/overrides";
+import { installFabricShared } from "../../src/shared/extensions";
+installFabricShared();
 
 import { getMockCtx, getStubMock } from "./ContextMock";
 import { TestPublicModelContract } from "../assets/contract/serialized-contract-public-model/TestPublicModelContract";

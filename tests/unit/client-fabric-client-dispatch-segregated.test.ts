@@ -1,6 +1,7 @@
 import { it } from "@decaf-ts/for-testing";
 import "reflect-metadata";
-import "../../src/shared/overrides";
+import { installFabricShared } from "../../src/shared/extensions";
+installFabricShared();
 
 import { Adapter, Context } from "@decaf-ts/core";
 import { OperationKeys, BulkCrudOperationKeys } from "@decaf-ts/db-decorators";

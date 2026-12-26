@@ -18,6 +18,7 @@ import {
 import { FabricContractContext } from "../../contracts/ContractContext";
 import { CollectionResolver } from "../../shared/decorators";
 import { GtinOwner } from "./GtinOwner";
+import { ownerOf } from "../../shared/introspection";
 
 export async function rebuildForMatchingCollection<M extends Model>(
   model: M,
@@ -31,7 +32,7 @@ export async function rebuildForMatchingCollection<M extends Model>(
     collections && (collections.privateCols || collections.sharedCols);
   let cols: string[] | undefined = undefined;
   if (mapToCollections) {
-    const msp = Model.ownerOf(model) || (await context.stub.getCreator()).mspid;
+    const msp = ownerOf(model) || (await context.stub.getCreator()).mspid;
     cols = [
       ...new Set(
         [...collections.privateCols, ...collections.sharedCols].map((col) => {

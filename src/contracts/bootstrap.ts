@@ -12,3 +12,6 @@ import "@decaf-ts/for-couchdb";
 
 import "./fabric-overrides";
 import "../shared/index";
+import { installFabricShared } from "../shared/extensions";
+
+installFabricShared();

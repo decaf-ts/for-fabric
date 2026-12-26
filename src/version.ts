@@ -1,5 +1,9 @@
-import { Metadata } from "@decaf-ts/decoration";
-
+/**
+ * @description Stores the current package version
+ * @summary A constant representing the version of the `@decaf-ts/for-fabric` package
+ * @const VERSION
+ * @memberOf module:for-fabric
+ */
 export const VERSION = "##VERSION##";
 
 /**
@@ -18,6 +22,11 @@ export const COMMIT = "##COMMIT##";
  */
 export const FULL_VERSION = "##FULL_VERSION##";
 
+/**
+ * @description Stores the current package name
+ * @summary A constant representing the `@decaf-ts/for-fabric` package name used when registering the library version with decoration metadata
+ * @const PACKAGE_NAME
+ * @memberOf module:for-fabric
+ */
 export const PACKAGE_NAME = "##PACKAGE##";
 
-Metadata.registerLibrary(PACKAGE_NAME, VERSION);

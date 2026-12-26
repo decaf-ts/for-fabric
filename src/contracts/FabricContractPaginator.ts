@@ -14,6 +14,7 @@ import {
   applySegregationFlags,
   extractMspId,
 } from "../shared/decorators";
+import { collectionsFor } from "../shared/introspection";
 
 /**
  * @description Paginator for CouchDB query results
@@ -149,7 +150,7 @@ export class FabricContractPaginator<
     }
 
     const msp = extractMspId(ctx.identity);
-    const { privateCols, sharedCols } = Model.collectionsFor(this.clazz);
+    const { privateCols, sharedCols } = collectionsFor(this.clazz);
     const collections = [
       ...new Set(
         await Promise.all(

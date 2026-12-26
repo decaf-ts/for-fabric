@@ -4,12 +4,12 @@
  * @namespace shared
  * @memberOf module:for-fabric
  */
-import "./overrides";
-
 export * from "./erc20";
 export * from "./interfaces";
 export * from "./model";
 export * from "./overrides";
+export * from "./introspection";
+export * from "./extensions";
 export * from "./ClientSerializer";
 export * from "./constants";
 export * from "./decorators";

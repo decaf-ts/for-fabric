@@ -37,6 +37,7 @@ declare module "@decaf-ts/decorator-validation" {
   export namespace Model {
     function isPrivate<M extends Model>(model: Constructor<M>): boolean;
     function isShared<M extends Model>(model: Constructor<M>): boolean;
+    function mirrored<M extends Model>(model: M | Constructor<M>): boolean;
     function ownerOf<M extends Model>(model: M): string;
     function mirroredAt<M extends Model>(
       model: M | Constructor<M>

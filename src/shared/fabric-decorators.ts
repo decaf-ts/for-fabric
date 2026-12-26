@@ -25,6 +25,7 @@ import {
   propMetadata,
 } from "@decaf-ts/decoration";
 import { PeerConfig } from "./types";
+import { installFabricShared } from "./extensions";
 
 export type ResolverFunction<T> = (
   model: Constructor<Model<any>>,
@@ -61,16 +62,19 @@ export type CollectionResolver = <M extends Model>(
 ) => string;
 
 export function contract(resolver: ChaincodeResolver<string>) {
+  installFabricShared();
   const meta: ChaincodeMetadata = { resolver };
   return metadata(FabricModelKeys.CONTRACT, meta);
 }
 
 export function chaincode(resolver: ChaincodeResolver<string>) {
+  installFabricShared();
   const meta: ChaincodeMetadata = { resolver };
   return metadata(FabricModelKeys.CHAINCODE, meta);
 }
 
 export function channel(resolver: ChaincodeResolver<string>) {
+  installFabricShared();
   const meta: ChaincodeMetadata = { resolver };
   return metadata(FabricModelKeys.CHANNEL, meta);
 }
@@ -187,6 +191,7 @@ export async function ownedByOnCreate<
 }
 
 export function ownedBy() {
+  installFabricShared();
   function ownedBy() {
     return function (obj: any, attribute?: any) {
       return apply(
@@ -229,6 +234,7 @@ export async function transactionIdOnCreate<
 }
 
 export function transactionId() {
+  installFabricShared();
   function transactionId() {
     return function (obj: any, attribute?: any) {
       return apply(

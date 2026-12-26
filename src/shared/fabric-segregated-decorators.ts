@@ -40,13 +40,15 @@ import {
 } from "./fabric-decorators";
 import { evalMirrorMetadata } from "./fabric-mirror-decorators";
 import { shouldAllowMirrorExecution } from "./fabric-decorator-helpers";
+import { mirroredAt, ownerOf } from "./introspection";
+import { installFabricShared } from "./extensions";
 
 export const ModelCollection: CollectionResolver = <M extends Model>(
   model: M | Constructor<M>,
   mspId?: string
 ) => {
   const orgName =
-    mspId || (typeof model !== "function" ? Model.ownerOf(model) : undefined);
+    mspId || (typeof model !== "function" ? ownerOf(model) : undefined);
   const constr = typeof model === "function" ? model : model.constructor;
   if (!orgName)
     throw new InternalError(
@@ -58,7 +60,7 @@ export const ModelCollection: CollectionResolver = <M extends Model>(
 export function NamespaceCollection(namespace: string): CollectionResolver {
   return <M extends Model>(model: M | Constructor<M>, mspId?: string) => {
     const orgName =
-      mspId || (typeof model !== "function" ? Model.ownerOf(model) : undefined);
+      mspId || (typeof model !== "function" ? ownerOf(model) : undefined);
     const constr = typeof model === "function" ? model : model.constructor;
     if (!orgName)
       throw new InternalError(
@@ -73,7 +75,7 @@ export const ImplicitPrivateCollection: CollectionResolver = <M extends Model>(
   mspId?: string
 ) => {
   const orgName =
-    mspId || (typeof model !== "function" ? Model.ownerOf(model) : undefined);
+    mspId || (typeof model !== "function" ? ownerOf(model) : undefined);
   if (!orgName)
     throw new InternalError(
       `Model ${model.constructor.name} is not owned by any organization. did you use @ownedBy() (or provide the name)?`
@@ -120,7 +122,7 @@ export async function applyMirrorFlags<M extends Model>(
   msp: string | undefined,
   ctx: FabricContractContext
 ) {
-  const mirrorMeta = Model.mirroredAt(clazz);
+  const mirrorMeta = mirroredAt(clazz);
   if (!mirrorMeta) return;
   if (!shouldAllowMirrorExecution(adapter, ctx, mirrorMeta)) return;
   if (!msp) return;
@@ -190,7 +192,7 @@ export async function extractSegregatedCollections<M extends Model>(
       : undefined;
 
   const msp =
-    m || Model.ownerOf(model) || extractMspId(context.get("identity"));
+    m || ownerOf(model) || extractMspId(context.get("identity"));
 
   if (!msp) {
     // Can't extract collections without MSP, will be caught by later handlers
@@ -262,7 +264,7 @@ export async function segregatedDataOnCreate<M extends Model>(
     );
 
   const msp =
-    Model.ownerOf(model) ||
+    ownerOf(model) ||
     extractMspId(
       context.get("identity") as string | ClientIdentity | undefined
     );
@@ -316,7 +318,7 @@ export async function segregatedDataOnRead<M extends Model>(
       : undefined;
 
   const msp =
-    m || Model.ownerOf(model) || extractMspId(context.get("identity"));
+    m || ownerOf(model) || extractMspId(context.get("identity"));
   if (!msp)
     throw new ValidationError(
       `There's no assigned organization for model ${model.constructor.name}`
@@ -350,7 +352,7 @@ export async function segregatedDataOnUpdate<M extends Model>(
     );
 
   const msp =
-    Model.ownerOf(model) ||
+    ownerOf(model) ||
     extractMspId(
       context.get("identity") as string | ClientIdentity | undefined
     );
@@ -406,7 +408,7 @@ export async function segregatedDataOnDelete<
 
   const msp =
     m ||
-    Model.ownerOf(model) ||
+    ownerOf(model) ||
     extractMspId(
       context.get("identity") as string | ClientIdentity | undefined
     );
@@ -535,6 +537,7 @@ function segregated(
 export function privateData(
   collection: string | CollectionResolver = ImplicitPrivateCollection
 ) {
+  installFabricShared();
   function privateData(collection: string | CollectionResolver) {
     return segregated(collection, FabricModelKeys.PRIVATE);
   }
@@ -548,6 +551,7 @@ export function privateData(
 }
 
 export function sharedData(collection: string | CollectionResolver) {
+  installFabricShared();
   function sharedData(collection: string | CollectionResolver) {
     return segregated(collection, FabricModelKeys.SHARED);
   }
@@ -563,6 +567,7 @@ export function sharedData(collection: string | CollectionResolver) {
 export function submission(
   resolver: SubmissionMode | SubmissionResolverFunction = "gateway"
 ) {
+  installFabricShared();
   const meta: ChaincodeMetadata<SubmissionMode> = { resolver };
   return metadata(FabricModelKeys.SUBMISSION, meta);
 }

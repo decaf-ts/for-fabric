@@ -1,5 +1,6 @@
 import { it } from "@decaf-ts/for-testing";
-import "../../src/shared/overrides";
+import { installFabricShared } from "../../src/shared/extensions";
+installFabricShared();
 import { pk, column, table, index } from "@decaf-ts/core";
 import { model, Model, ModelArg } from "@decaf-ts/decorator-validation";
 import { SerializedCrudContract } from "../../src/contracts/crud/serialized-crud-contract";

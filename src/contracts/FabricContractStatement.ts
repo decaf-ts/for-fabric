@@ -23,6 +23,7 @@ import {
   applySegregationFlags,
   extractMspId,
 } from "../shared/decorators";
+import { collectionsFor } from "../shared/introspection";
 
 /**
  * @description Statement wrapper for executing Mango queries within Fabric contracts
@@ -185,7 +186,7 @@ export class FabricStatement<M extends Model, R> extends CouchDBStatement<
 
     const msp = extractMspId(ctx.identity);
 
-    const { privateCols, sharedCols } = Model.collectionsFor(this.fromSelector);
+    const { privateCols, sharedCols } = collectionsFor(this.fromSelector);
     const collections = [
       ...new Set(
         await Promise.all(

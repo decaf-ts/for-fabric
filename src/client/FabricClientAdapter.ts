@@ -1,5 +1,3 @@
-import "@decaf-ts/core";
-import "../shared/overrides";
 import {
   CouchDBKeys,
   type MangoQuery,
@@ -94,6 +92,7 @@ import fs from "fs";
 import { CryptoUtils } from "./crypto";
 import { extractIds } from "./ids/id-extraction";
 import { DefaultContractResolver, Identity } from "../shared/index";
+import { chaincodeOf, channelOf, contractOf, mirroredAt, submissionOf } from "../shared/introspection";
 
 type LegacyPeerTarget = {
   mspId: string;
@@ -646,7 +645,7 @@ export class FabricClientAdapter extends Adapter<
       });
     }
 
-    const mirrorMeta = Model.mirroredAt(model);
+    const mirrorMeta = mirroredAt(model);
     if (
       mirrorMeta &&
       ctx.get("allowMirroring") &&
@@ -1291,7 +1290,7 @@ export class FabricClientAdapter extends Adapter<
     const submissionMode =
       !clazzOrContractName || typeof clazzOrContractName === "string"
         ? undefined
-        : await Model.submissionOf(clazzOrContractName, this.config, ctx);
+        : await submissionOf(clazzOrContractName, this.config, ctx);
 
     if (submissionMode) return submissionMode === "legacy";
     return !!ctx.getOrUndefined("legacy") && !!this.config.allowGatewayOverride;
@@ -1949,7 +1948,7 @@ export class FabricClientAdapter extends Adapter<
     config: PeerConfig,
     ...args: ContextualArgs<FabricClientContext>
   ) {
-    return Model.chaincodeOf(model, config, ...args) || config.chaincodeName;
+    return chaincodeOf(model, config, ...args) || config.chaincodeName;
   }
 
   protected static channelFor(
@@ -1957,7 +1956,7 @@ export class FabricClientAdapter extends Adapter<
     config: PeerConfig,
     ...args: ContextualArgs<FabricClientContext>
   ) {
-    return Model.channelOf(model, config, ...args) || config.channel;
+    return channelOf(model, config, ...args) || config.channel;
   }
 
   protected static contractFor(
@@ -1966,7 +1965,7 @@ export class FabricClientAdapter extends Adapter<
     ...args: ContextualArgs<FabricClientContext>
   ) {
     return (
-      Model.contractOf(model, config, ...args) ||
+      contractOf(model, config, ...args) ||
       DefaultContractResolver(model, config, ...args)
     );
   }
