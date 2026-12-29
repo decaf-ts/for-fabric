@@ -17,9 +17,6 @@ import {
   MirrorMetadata,
 } from "../../src/shared/decorators";
 import { ChaincodeStub } from "fabric-shim-api";
-import { installFabricShared } from "../../src/shared/extensions";
-
-installFabricShared();
 
 @model()
 class MirrorTestModel extends Model {

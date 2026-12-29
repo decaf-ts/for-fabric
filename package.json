@@ -71,7 +71,15 @@
     "./lib/esm/contracts/bootstrap.js",
     "./lib/cjs/contracts/bootstrap.cjs",
     "./lib/esm/contracts/fabric-overrides.js",
-    "./lib/cjs/contracts/fabric-overrides.cjs"
+    "./lib/cjs/contracts/fabric-overrides.cjs",
+    "./lib/esm/shared/overrides/index.js",
+    "./lib/cjs/shared/overrides/index.cjs",
+    "./lib/esm/shared/overrides/overrides.js",
+    "./lib/cjs/shared/overrides/overrides.cjs",
+    "./lib/esm/shared/index.js",
+    "./lib/cjs/shared/index.cjs",
+    "./lib/esm/version.js",
+    "./lib/cjs/version.cjs"
   ],
   "scripts": {
     "do-install": "NPM_TOKEN=$(cat .npmtoken) npm install && cd deployment && npm run do-install",

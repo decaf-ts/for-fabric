@@ -1,3 +1,12 @@
+/**
+ * @description Fabric model and chaincode decorator factories
+ * @summary Provides the Fabric contract, chaincode, channel, ownership,
+ * transaction-id, and resolver helpers. Importing the shared layer restores the
+ * Fabric `Model` statics and `"fabric"` segregation classifier eagerly, so these
+ * decorator factories return their metadata decorators directly with no
+ * separate setup step.
+ * @memberOf module:for-fabric.shared
+ */
 import {
   AuthorizationError,
   Repo,
@@ -25,14 +34,21 @@ import {
   propMetadata,
 } from "@decaf-ts/decoration";
 import { PeerConfig } from "./types";
-import { installFabricShared } from "./extensions";
 
+/**
+ * @description Function that resolves a Fabric contract value from a model and context.
+ * @summary Function that resolves a Fabric contract value from a model and context.
+ */
 export type ResolverFunction<T> = (
   model: Constructor<Model<any>>,
   config: PeerConfig,
   ...args: ContextualArgs<any>
 ) => Promise<T> | T;
 
+/**
+ * @description Default resolver used to determine the Fabric contract for a model.
+ * @summary Default resolver used to determine the Fabric contract for a model.
+ */
 export const DefaultContractResolver = (
   model: Constructor<Model<any>>,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -43,38 +59,87 @@ export const DefaultContractResolver = (
   return model.name + "Contract";
 };
 
+/**
+ * @description Supported submission modes for Fabric contract transactions.
+ * @summary Supported submission modes for Fabric contract transactions.
+ */
 export type SubmissionMode = "legacy" | "gateway";
 
+/**
+ * @description Function that resolves how a transaction is submitted to Fabric.
+ * @summary Function that resolves how a transaction is submitted to Fabric.
+ */
 export type SubmissionResolverFunction = ResolverFunction<SubmissionMode>;
 
-export type ChaincodeResolver<T = string> =
-  | string
-  | ((...args: any[]) => Promise<T> | T);
+/**
+ * @description Resolver that determines the chaincode name for a Fabric operation.
+ * @summary Resolver that determines the chaincode name for a Fabric operation.
+ */
+export type ChaincodeResolver<T = string> = string | ChaincodeResolverFunction<T>;
 
+type ChaincodeResolverFunction<T = string> = (
+  ...args: any[]
+) => Promise<T> | T;
+
+/**
+ * @description Metadata describing the chaincode associated with a model.
+ * @summary Metadata describing the chaincode associated with a model.
+ */
 export type ChaincodeMetadata<T = string> = {
   resolver: ChaincodeResolver<T>;
 };
 
+/**
+ * @description Resolver that determines the Fabric collection for a model property.
+ * @summary Resolver that determines the Fabric collection for a model property.
+ */
 export type CollectionResolver = <M extends Model>(
   model: M | Constructor<M>,
   msp?: string,
   ...args: any[]
 ) => string;
 
+/**
+ * @description Declares the Fabric contract resolver for a model
+ * @summary Stores `resolver` under the Fabric contract metadata key. The
+ * resolver is later read through the static `Model.contractOf` helper restored
+ * by the shared overrides; no explicit installation call is needed.
+ * @param {ChaincodeResolver<string>} resolver - Literal contract name or resolver function.
+ * @returns {PropertyDecorator | ClassDecorator} Metadata decorator applying the contract resolver.
+ * @function contract
+ * @memberOf module:for-fabric.shared
+ */
 export function contract(resolver: ChaincodeResolver<string>) {
-  installFabricShared();
   const meta: ChaincodeMetadata = { resolver };
   return metadata(FabricModelKeys.CONTRACT, meta);
 }
 
+/**
+ * @description Declares the Fabric chaincode resolver for a model
+ * @summary Stores `resolver` under the Fabric chaincode metadata key. The
+ * resolver is later read through the static `Model.chaincodeOf` helper restored
+ * by the shared overrides; no explicit installation call is needed.
+ * @param {ChaincodeResolver<string>} resolver - Literal chaincode name or resolver function.
+ * @returns {PropertyDecorator | ClassDecorator} Metadata decorator applying the chaincode resolver.
+ * @function chaincode
+ * @memberOf module:for-fabric.shared
+ */
 export function chaincode(resolver: ChaincodeResolver<string>) {
-  installFabricShared();
   const meta: ChaincodeMetadata = { resolver };
   return metadata(FabricModelKeys.CHAINCODE, meta);
 }
 
+/**
+ * @description Declares the Fabric channel resolver for a model
+ * @summary Stores `resolver` under the Fabric channel metadata key. The
+ * resolver is later read through the static `Model.channelOf` helper restored
+ * by the shared overrides; no explicit installation call is needed.
+ * @param {ChaincodeResolver<string>} resolver - Literal channel name or resolver function.
+ * @returns {PropertyDecorator | ClassDecorator} Metadata decorator applying the channel resolver.
+ * @function channel
+ * @memberOf module:for-fabric.shared
+ */
 export function channel(resolver: ChaincodeResolver<string>) {
-  installFabricShared();
   const meta: ChaincodeMetadata = { resolver };
   return metadata(FabricModelKeys.CHANNEL, meta);
 }
@@ -150,6 +215,16 @@ export function Owner() {
   };
 }
 
+/**
+ * @description Marks a property as owned by the current identity on record creation.
+ * @summary Marks a property as owned by the current identity on record creation.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function ownedByOnCreate<
   M extends Model<boolean>,
   R extends Repo<M>,
@@ -190,8 +265,18 @@ export async function ownedByOnCreate<
   setOwnedByKeyValue(model, key as string, owner);
 }
 
+/**
+ * @description Declares the owning organization property for a Fabric model
+ * @summary Registers the `ownedBy` decoration so decorated properties are
+ * required, generated, readonly, populated from the client identity on create,
+ * and recorded in Fabric ownership metadata. The public helper returns the
+ * decoration factory directly; the shared overrides are already applied at
+ * import time and no explicit installation call is needed.
+ * @returns {any} The decoration factory for the `@ownedBy()` helper.
+ * @function ownedBy
+ * @memberOf module:for-fabric.shared
+ */
 export function ownedBy() {
-  installFabricShared();
   function ownedBy() {
     return function (obj: any, attribute?: any) {
       return apply(
@@ -215,6 +300,16 @@ export function ownedBy() {
     .apply();
 }
 
+/**
+ * @description Marks a property to receive the Fabric transaction identifier on record creation.
+ * @summary Marks a property to receive the Fabric transaction identifier on record creation.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function transactionIdOnCreate<
   M extends Model<boolean>,
   R extends Repo<M>,
@@ -233,8 +328,18 @@ export async function transactionIdOnCreate<
   model[key] = stub.getTxID();
 }
 
+/**
+ * @description Declares the Fabric transaction ID property for a model
+ * @summary Registers the `transactionId` decoration so decorated properties are
+ * required, readonly, populated from the Fabric stub transaction ID on create
+ * and update, and recorded in Fabric transaction metadata. The public helper
+ * returns the decoration factory directly; the shared overrides are already
+ * applied at import time and no explicit installation call is needed.
+ * @returns {any} The decoration factory for the `@transactionId()` helper.
+ * @function transactionId
+ * @memberOf module:for-fabric.shared
+ */
 export function transactionId() {
-  installFabricShared();
   function transactionId() {
     return function (obj: any, attribute?: any) {
       return apply(

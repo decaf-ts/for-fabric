@@ -1,6 +1,5 @@
 import { it } from "@decaf-ts/for-testing";
-import { installFabricShared } from "../../src/shared/extensions";
-installFabricShared();
+import "../../src/shared/overrides";
 import { AuthorizationError, NotFoundError } from "@decaf-ts/db-decorators";
 import { OrderDirection } from "@decaf-ts/core";
 import { SerializedCrudContract } from "../../src/contracts/crud/serialized-crud-contract";

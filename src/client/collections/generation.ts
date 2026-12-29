@@ -4,7 +4,6 @@ import { Model } from "@decaf-ts/decorator-validation";
 import { InternalError } from "@decaf-ts/db-decorators";
 import { CollectionResolver } from "../../shared/index";
 import { writeDesignDocs } from "../indexes/generation";
-import { collectionsFor, mirroredAt } from "../../shared/introspection";
 
 //
 // export type FabricCollection = {
@@ -24,6 +23,10 @@ import { collectionsFor, mirroredAt } from "../../shared/introspection";
 //   };
 // };
 
+/**
+ * @description Identity descriptor for a Fabric endorsement policy.
+ * @summary Identity descriptor for a Fabric endorsement policy.
+ */
 export type FabricPolicyIdentity = {
   role: {
     name: string;
@@ -31,6 +34,10 @@ export type FabricPolicyIdentity = {
   };
 };
 
+/**
+ * @description Definition of a Fabric collection configuration.
+ * @summary Definition of a Fabric collection configuration.
+ */
 export type FabricCollection = {
   name: string;
   policy: string;
@@ -45,6 +52,10 @@ export type FabricCollection = {
   };
 };
 
+/**
+ * @description Definition of a Fabric private collection configuration.
+ * @summary Definition of a Fabric private collection configuration.
+ */
 export type PrivateCollection = {
   name: string;
   policy: string;
@@ -58,6 +69,18 @@ export type PrivateCollection = {
   };
 };
 
+/**
+ * @description Builds a Fabric collection definition for the given MSP set and policy.
+ * @summary Builds a Fabric collection definition for the given MSP set and policy.
+ * @param {any} collectionName - The collectionName input.
+ * @param {any} policy - The policy input.
+ * @param {any} requiredPeerCount - The requiredPeerCount input.
+ * @param {any} maxPeerCount - The maxPeerCount input.
+ * @param {any} blockToLive - The blockToLive input.
+ * @param {any} memberOnlyRead - The memberOnlyRead input.
+ * @param {any} memberOnlyWrite - The memberOnlyWrite input.
+ * @returns {any} The resulting value.
+ */
 export function collectionFor(
   collectionName: string,
   policy: string,
@@ -78,6 +101,18 @@ export function collectionFor(
   };
 }
 
+/**
+ * @description Builds a Fabric private collection definition for the given MSP.
+ * @summary Builds a Fabric private collection definition for the given MSP.
+ * @param {any} mspId - The mspId input.
+ * @param {any} collectionName - The collectionName input.
+ * @param {any} requiredPeerCount - The requiredPeerCount input.
+ * @param {any} maxPeerCount - The maxPeerCount input.
+ * @param {any} blockToLive - The blockToLive input.
+ * @param {any} memberOnlyRead - The memberOnlyRead input.
+ * @param {any} memberOnlyWrite - The memberOnlyWrite input.
+ * @returns {any} The resulting value.
+ */
 export function privateCollectionFor(
   mspId: string,
   collectionName: string = `${mspId}Private`,
@@ -103,6 +138,18 @@ export function privateCollectionFor(
   return c;
 }
 
+/**
+ * @description Builds a Fabric shared collection definition for the given MSP set.
+ * @summary Builds a Fabric shared collection definition for the given MSP set.
+ * @param {any} mspIds - The mspIds input.
+ * @param {any} collectionName - The collectionName input.
+ * @param {any} requiredPeerCount - The requiredPeerCount input.
+ * @param {any} maxPeerCount - The maxPeerCount input.
+ * @param {any} blockToLive - The blockToLive input.
+ * @param {any} memberOnlyRead - The memberOnlyRead input.
+ * @param {any} memberOnlyWrite - The memberOnlyWrite input.
+ * @returns {any} The resulting value.
+ */
 export function sharedCollectionFor(
   mspIds: string[],
   collectionName: string,
@@ -128,6 +175,16 @@ export function sharedCollectionFor(
   return c;
 }
 
+/**
+ * @description Extracts private and shared collection definitions from annotated models.
+ * @summary Extracts private and shared collection definitions from annotated models.
+ * @param {any} m - The m input.
+ * @param {any} mspIds - The mspIds input.
+ * @param {any} overrides - The overrides input.
+ * @param {any} mirror - The mirror input.
+ * @param {any} ownerOverride - The ownerOverride input.
+ * @returns {any} The resulting value.
+ */
 export async function extractCollections<M extends Model>(
   m: Constructor<M>,
   mspIds: string[],
@@ -138,7 +195,7 @@ export async function extractCollections<M extends Model>(
   mirror: boolean = false,
   ownerOverride?: string
 ) {
-  let { privateCols, sharedCols } = collectionsFor(m);
+  let { privateCols, sharedCols } = Model.collectionsFor(m);
 
   function resolveCollection(arg: string | CollectionResolver): string {
     try {
@@ -184,7 +241,7 @@ export async function extractCollections<M extends Model>(
     overrides?.sharedCols || {}
   );
 
-  const mirrorMeta = mirror ? mirroredAt(m) : undefined;
+  const mirrorMeta = mirror ? Model.mirroredAt(m) : undefined;
 
   const privates = ownerList
     .map((mspId) =>
@@ -256,6 +313,14 @@ export async function extractCollections<M extends Model>(
   };
 }
 
+/**
+ * @description Writes collection configuration files for the provided models.
+ * @summary Writes collection configuration files for the provided models.
+ * @param {any} cols - The cols input.
+ * @param {any} p - The p input.
+ * @param {any} fileName - The fileName input.
+ * @returns {any} The resulting value.
+ */
 export function writeCollections(
   cols: PrivateCollection[],
   p: string = process.cwd(),
@@ -280,6 +345,14 @@ export function writeCollections(
   fs.writeFileSync(file, JSON.stringify(cols, undefined, 2));
 }
 
+/**
+ * @description Writes design documents describing generated collection configurations.
+ * @summary Writes design documents describing generated collection configurations.
+ * @param {any} docs - The docs input.
+ * @param {any} p - The p input.
+ * @param {any} collection - The collection input.
+ * @returns {any} The resulting value.
+ */
 export function writeCollectionDesignDocs(
   docs: CouchDBDesignDoc[],
   p: string = process.cwd(),

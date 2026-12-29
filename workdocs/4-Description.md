@@ -28,7 +28,7 @@
    - Contract auth helpers: `hlfAllowIf`, `mspHandler`, `namespaceHandler`, `onlyMsp`, `onlyNamespaceRole`.
 
 4. **Bootstrap** (`@decaf-ts/for-fabric/contracts/bootstrap`):
-   - Side-effect imports for core, decorator-validation, db-decorators, injectable-decorators, transactional-decorators, ui-decorators, for-couchdb, Fabric overrides, shared layer, and contract overrides, followed by `installFabricShared()`. Importing `@decaf-ts/for-fabric/contracts` also runs this bootstrap before exporting contract APIs. `contracts/bootstrap` and `contracts/fabric-overrides` are the only intentionally side-effectful entries retained in `package.json#sideEffects`; plain shared/client imports expose the idempotent `installFabricShared()`/`uninstallFabricShared()` facade instead of installing on load.
+   - Side-effect imports for core, decorator-validation, db-decorators, injectable-decorators, transactional-decorators, ui-decorators, for-couchdb, Fabric overrides, the shared layer, and contract overrides. The shared layer restores the Fabric `Model` statics/prototype helpers and the `"fabric"` segregation classifier at import time; no separate setup step is required. Importing `@decaf-ts/for-fabric/contracts` also runs this bootstrap before exporting contract APIs. `package.json#sideEffects` lists the bootstrap, Fabric override, shared override, shared index, and version entries that execute on import.
 
 Design notes:
 - Deterministic serialization keeps world-state bytes stable across peers.

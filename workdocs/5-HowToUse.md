@@ -14,26 +14,31 @@ npm install @decaf-ts/for-fabric
 
 Peer/runtime packages (`@hyperledger/fabric-gateway`, `fabric-contract-api`, `fabric-network`, `fabric-ca-client`, `fabric-common`, `fabric-shim`, `@grpc/grpc-js`) are peer dependencies installed by the application or chaincode package.
 
-The shared layer exposes idempotent installation facades:
+Importing `@decaf-ts/for-fabric/shared` restores the static import-time
+contract eagerly: it loads `./overrides`, which assigns the Fabric `Model`
+statics and prototype helpers (`Model.isPrivate`, `Model.isShared`,
+`Model.mirrored`, `Model.ownerOf`, `Model.mirroredAt`, `Model.collectionsFor`,
+`Model.chaincodeOf`, `Model.contractOf`, `Model.channelOf`,
+`Model.submissionOf`, `Model.prototype.isShared`, `Model.prototype.isPrivate`)
+and registers the `"fabric"` segregation classifier. No separate setup step is
+required.
 
 ```ts
-import {
-  installFabricShared,
-  uninstallFabricShared,
-} from "@decaf-ts/for-fabric/shared";
+import { Model } from "@decaf-ts/decorator-validation";
+import "@decaf-ts/for-fabric/shared";
 
-installFabricShared(); // installs Model Fabric statics/prototype helpers, "fabric" classifier, version
-uninstallFabricShared();
+const isPrivate = Model.isPrivate(Asset);
+const mirrored = Model.mirrored(Asset);
+const chaincode = Model.chaincodeOf(Asset);
 ```
 
-Fabric shared/contract decorator factories call `installFabricShared()`
-automatically, and `@decaf-ts/for-fabric/contracts/bootstrap` calls it
-explicitly. Free introspection helpers (`isPrivate`, `isShared`, `mirrored`,
-`ownerOf`, `mirroredAt`, `collectionsFor`, `chaincodeOf`, `contractOf`,
-`channelOf`, `submissionOf`) are exported from
-`@decaf-ts/for-fabric/shared`. `package.json#sideEffects` intentionally retains
-only `contracts/bootstrap` and `contracts/fabric-overrides` for chaincode
-bootstrap/Fabric flavour seeding.
+Fabric shared/contract decorator factories rely on the same import-time
+contract, and `@decaf-ts/for-fabric/contracts/bootstrap` loads the shared layer
+so the statics are present. Importing the package root
+(`@decaf-ts/for-fabric`) also loads `./version`, which registers the package
+version with `Metadata.registerLibrary`. `package.json#sideEffects` lists the
+bootstrap, Fabric override, shared override, shared index, and version entries
+that execute on import.
 
 CLI/build tooling (`@rollup/plugin-commonjs`, `@rollup/plugin-node-resolve`, `@rollup/plugin-replace`, `commander`, `pkcs11js`, `rollup`, `typescript`) is listed under `optionalDependencies`; install the optional packages needed for contract compilation and the `for-fabric` CLI (`lib/cjs/bin/cli.cjs`) when using those workflows. `pkcs11js` is only required when using PKCS#11-backed crypto.
 
@@ -171,7 +176,7 @@ const parsed = parseEventName(eventName);
 
 ### Import the contracts entrypoint first
 
-Import `@decaf-ts/for-fabric/contracts/bootstrap` (or `@decaf-ts/for-fabric/contracts`, which runs it) before defining contract classes so Fabric overrides and the shared layer are registered. The bootstrap module imports the upstream packages and Fabric/contract overrides, then calls `installFabricShared()`.
+Import `@decaf-ts/for-fabric/contracts/bootstrap` (or `@decaf-ts/for-fabric/contracts`, which runs it) before defining contract classes so Fabric overrides and the shared layer are registered. The bootstrap module imports the upstream packages, Fabric/contract overrides, and the shared layer, which restores the Fabric shared statics on import.
 
 ```ts
 import "@decaf-ts/for-fabric/contracts/bootstrap";
@@ -370,7 +375,7 @@ An ERC20 implementation and models (`FabricERC20Contract`, `ERC20Token`, `ERC20W
 
 ## Contract bootstrap
 
-Use `@decaf-ts/for-fabric/contracts/bootstrap` at contract entrypoints/tests; importing `@decaf-ts/for-fabric/contracts` already triggers its side effects. It imports Decaf core, decorator-validation, db-decorators, injectable-decorators, transactional-decorators, ui-decorators, for-couchdb, Fabric overrides, the shared layer, and contract overrides, then calls `installFabricShared()`. The shared layer no longer self-registers its version on plain imports; `installFabricShared()` (or its decorator factories) performs installation and version registration.
+Use `@decaf-ts/for-fabric/contracts/bootstrap` at contract entrypoints/tests; importing `@decaf-ts/for-fabric/contracts` already triggers its side effects. It imports Decaf core, decorator-validation, db-decorators, injectable-decorators, transactional-decorators, ui-decorators, for-couchdb, Fabric overrides, the shared layer, and contract overrides. The shared layer restores the Fabric statics and `"fabric"` segregation classifier at import time; importing the package root also registers the library version with `Metadata.registerLibrary` via `./version`.
 
 ## FAQ / Known Issues
 

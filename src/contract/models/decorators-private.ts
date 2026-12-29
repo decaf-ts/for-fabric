@@ -12,8 +12,15 @@ import { Repository } from "@decaf-ts/core";
 import { FabricContractContext } from "../../contracts/ContractContext";
 import { CollectionResolver } from "../../shared/decorators";
 import { populateRelations } from "./decorators";
-import { ownerOf } from "../../shared/introspection";
 
+/**
+ * @description Rebuilds collection assignments for records matching the configured collection resolvers.
+ * @summary Rebuilds collection assignments for records matching the configured collection resolvers.
+ * @param {any} model - The model input.
+ * @param {any} context - The context input.
+ * @param {any} collections - The collections input.
+ * @returns {any} The resulting value.
+ */
 export async function rebuildForMatchingCollection<M extends Model>(
   model: M,
   context: any,
@@ -24,9 +31,9 @@ export async function rebuildForMatchingCollection<M extends Model>(
 ) {
   const mapToCollections =
     collections && (collections.privateCols || collections.sharedCols);
-  let cols: string[] | undefined = undefined;
+  let cols: string[] | undefined;
   if (mapToCollections) {
-    const msp = ownerOf(model) || (await context.stub.getCreator()).mspid;
+    const msp = Model.ownerOf(model) || (await context.stub.getCreator()).mspid;
     cols = [
       ...new Set(
         [...collections.privateCols, ...collections.sharedCols].map((col) => {
@@ -54,6 +61,16 @@ export async function rebuildForMatchingCollection<M extends Model>(
   return model;
 }
 
+/**
+ * @description Creates the audit fields for a new contract record.
+ * @summary Creates the audit fields for a new contract record.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function createAuditHandler<
   M extends Model,
   R extends Repository<M, any>,
@@ -71,7 +88,7 @@ export async function createAuditHandler<
 
   model = await populateRelations(model, context, this._overrides);
 
-  let roles: string[] = [];
+  let roles: string[];
   try {
     roles = JSON.parse(context.identity.getAttributeValue("roles") as string);
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -128,6 +145,17 @@ function normalizeRelationsForAudit<M extends Model>(model: M): M {
   return copy;
 }
 
+/**
+ * @description Updates audit fields when an existing contract record changes.
+ * @summary Updates audit fields when an existing contract record changes.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @param {any} oldModel - The oldModel input.
+ * @returns {any} The resulting value.
+ */
 export async function updateAuditHandler<
   M extends Model,
   R extends Repository<M, any>,
@@ -146,7 +174,7 @@ export async function updateAuditHandler<
 
   const normalizedModel = normalizeRelationsForAudit(model);
   const normalizedOldModel = normalizeRelationsForAudit(oldModel);
-  let roles: string[] = [];
+  let roles: string[];
   try {
     roles = JSON.parse(context.identity.getAttributeValue("roles") as string);
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -170,6 +198,16 @@ export async function updateAuditHandler<
   );
 }
 
+/**
+ * @description Records audit metadata when a contract record is deleted.
+ * @summary Records audit metadata when a contract record is deleted.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function deleteAuditHandler<
   M extends Model,
   R extends Repository<M, any>,
@@ -184,7 +222,7 @@ export async function deleteAuditHandler<
     throw new InternalError(`Lost context apparently. no getId in identity`);
 
   model = await populateRelations(model, context, this._overrides);
-  let roles: string[] = [];
+  let roles: string[];
   try {
     roles = JSON.parse(context.identity.getAttributeValue("roles") as string);
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -209,10 +247,20 @@ export async function deleteAuditHandler<
   );
 }
 
+/**
+ * @description Metadata configuring audit fields for a contract model.
+ * @summary Metadata configuring audit fields for a contract model.
+ */
 export type AuditMetadata = {
   class: Constructor<Model>;
 };
 
+/**
+ * @description Declares audit tracking on a contract model property.
+ * @summary Declares audit tracking on a contract model property.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export function audit(model: Constructor<Model<boolean>>) {
   const meta: AuditMetadata = {
     class: model,

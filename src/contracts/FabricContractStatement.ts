@@ -23,7 +23,6 @@ import {
   applySegregationFlags,
   extractMspId,
 } from "../shared/decorators";
-import { collectionsFor } from "../shared/introspection";
 
 /**
  * @description Statement wrapper for executing Mango queries within Fabric contracts
@@ -62,6 +61,15 @@ export class FabricStatement<M extends Model, R> extends CouchDBStatement<
     if (overrides) {
       this.overrides = overrides;
     }
+  }
+
+  /**
+   * @description Keeps Fabric aggregation on the manual scan path
+   * @summary Overrides {@link CouchDBStatement.supportsViewAggregation} to return false because Fabric contracts do not execute CouchDB views, so aggregates and `groupBy` queries always use the manual aggregation path.
+   * @returns {boolean} Always false for Fabric contract statements
+   */
+  protected override supportsViewAggregation(): boolean {
+    return false;
   }
 
   protected override async executionPrefix(
@@ -186,7 +194,7 @@ export class FabricStatement<M extends Model, R> extends CouchDBStatement<
 
     const msp = extractMspId(ctx.identity);
 
-    const { privateCols, sharedCols } = collectionsFor(this.fromSelector);
+    const { privateCols, sharedCols } = Model.collectionsFor(this.fromSelector);
     const collections = [
       ...new Set(
         await Promise.all(

@@ -8,6 +8,6 @@ Import map:
 - `@decaf-ts/for-fabric/client` — client-side adapter, repository, identities, services, dispatch
 - `@decaf-ts/for-fabric/shared` — shared models, decorators, serializers, constants, errors, events
 - `@decaf-ts/for-fabric/contracts` — chaincode contracts, contract adapter/repository, sequences, logging, auth, ERC20
-- `@decaf-ts/for-fabric/contracts/bootstrap` — contract entrypoint bootstrap (loads upstream/override imports and calls `installFabricShared()`); retained as an intentional `sideEffects` entry
+- `@decaf-ts/for-fabric/contracts/bootstrap` — contract entrypoint bootstrap (loads upstream/override imports and restores the Fabric shared static contract on import); retained as an intentional `sideEffects` entry
 
 > Release docs refreshed on 2025-11-26. See [workdocs/reports/RELEASE_NOTES.md](./workdocs/reports/RELEASE_NOTES.md) for ticket summaries.

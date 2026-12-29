@@ -1,6 +1,15 @@
 /**
+ * @description Fabric version constants and import-time library registration
+ * @summary Exports the package version placeholders and registers the package
+ * name/version with `Metadata.registerLibrary` as an import-time side effect.
+ * Registering the Fabric library version requires no separate setup step.
+ * @memberOf module:for-fabric
+ */
+import { Metadata } from "@decaf-ts/decoration";
+
+/**
  * @description Stores the current package version
- * @summary A constant representing the version of the `@decaf-ts/for-fabric` package
+ * @summary A constant representing the version of the `@decaf-ts/for-fabric` package.
  * @const VERSION
  * @memberOf module:for-fabric
  */
@@ -24,9 +33,16 @@ export const FULL_VERSION = "##FULL_VERSION##";
 
 /**
  * @description Stores the current package name
- * @summary A constant representing the `@decaf-ts/for-fabric` package name used when registering the library version with decoration metadata
+ * @summary A constant representing the `@decaf-ts/for-fabric` package name used when registering the library version with decoration metadata.
  * @const PACKAGE_NAME
  * @memberOf module:for-fabric
  */
 export const PACKAGE_NAME = "##PACKAGE##";
 
+/**
+ * @description Registers the Fabric library version at import time
+ * @summary Calls `Metadata.registerLibrary` with the package name and version
+ * when this module loads, part of the restored import-time/static contract.
+ * @memberOf module:for-fabric
+ */
+Metadata.registerLibrary(PACKAGE_NAME, VERSION);

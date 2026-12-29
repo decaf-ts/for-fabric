@@ -1,6 +1,5 @@
 import { it } from "@decaf-ts/for-testing";
-import { installFabricShared } from "../../src/shared/extensions";
-installFabricShared();
+import "../../src/shared/overrides";
 import { Model } from "@decaf-ts/decorator-validation";
 import { NotFoundError } from "@decaf-ts/db-decorators";
 import { getMockCtx, getStubMock } from "./ContextMock";

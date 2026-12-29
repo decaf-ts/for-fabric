@@ -14,9 +14,6 @@ import { view } from "@decaf-ts/core";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { installFabricShared } from "../../src/shared/extensions";
-
-installFabricShared();
 
 describe("collection extraction", () => {
   it("extracts collections", async () => {

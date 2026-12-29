@@ -21,9 +21,6 @@ import {
 } from "../../src/contracts/index";
 import { Info } from "fabric-contract-api";
 import { getMockCtx } from "./ContextMock";
-import { installFabricShared } from "../../src/shared/extensions";
-
-installFabricShared();
 Logging.setConfig({ level: LogLevel.debug });
 
 jest.setTimeout(50000);

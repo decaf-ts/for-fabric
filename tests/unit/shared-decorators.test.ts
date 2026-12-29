@@ -11,10 +11,7 @@ import {
   DefaultContractResolver,
   submission,
 } from "../../src/shared/decorators";
-import { installFabricShared } from "../../src/shared/extensions";
 import type { PeerConfig } from "../../src/shared/types";
-
-installFabricShared();
 
 @model()
 @chaincode("custom-chaincode")

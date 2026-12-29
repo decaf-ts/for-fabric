@@ -18,8 +18,15 @@ import {
 import { FabricContractContext } from "../../contracts/ContractContext";
 import { CollectionResolver } from "../../shared/decorators";
 import { GtinOwner } from "./GtinOwner";
-import { ownerOf } from "../../shared/introspection";
 
+/**
+ * @description Rebuilds collection assignments for records matching the configured collection resolvers.
+ * @summary Rebuilds collection assignments for records matching the configured collection resolvers.
+ * @param {any} model - The model input.
+ * @param {any} context - The context input.
+ * @param {any} collections - The collections input.
+ * @returns {any} The resulting value.
+ */
 export async function rebuildForMatchingCollection<M extends Model>(
   model: M,
   context: any,
@@ -30,9 +37,9 @@ export async function rebuildForMatchingCollection<M extends Model>(
 ) {
   const mapToCollections =
     collections && (collections.privateCols || collections.sharedCols);
-  let cols: string[] | undefined = undefined;
+  let cols: string[] | undefined;
   if (mapToCollections) {
-    const msp = ownerOf(model) || (await context.stub.getCreator()).mspid;
+    const msp = Model.ownerOf(model) || (await context.stub.getCreator()).mspid;
     cols = [
       ...new Set(
         [...collections.privateCols, ...collections.sharedCols].map((col) => {
@@ -114,6 +121,16 @@ export async function populateRelations<M extends Model>(
   return copy;
 }
 
+/**
+ * @description Creates the audit fields for a new contract record.
+ * @summary Creates the audit fields for a new contract record.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function createAuditHandler<
   M extends Model,
   R extends Repository<M, any>,
@@ -146,6 +163,17 @@ export async function createAuditHandler<
   );
 }
 
+/**
+ * @description Updates audit fields when an existing contract record changes.
+ * @summary Updates audit fields when an existing contract record changes.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @param {any} oldModel - The oldModel input.
+ * @returns {any} The resulting value.
+ */
 export async function updateAuditHandler<
   M extends Model,
   R extends Repository<M, any>,
@@ -188,6 +216,16 @@ export async function updateAuditHandler<
   );
 }
 
+/**
+ * @description Records audit metadata when a contract record is deleted.
+ * @summary Records audit metadata when a contract record is deleted.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function deleteAuditHandler<
   M extends Model,
   R extends Repository<M, any>,
@@ -219,10 +257,20 @@ export async function deleteAuditHandler<
   );
 }
 
+/**
+ * @description Metadata configuring audit fields for a contract model.
+ * @summary Metadata configuring audit fields for a contract model.
+ */
 export type AuditMetadata = {
   class: Constructor<Model>;
 };
 
+/**
+ * @description Declares audit tracking on a contract model property.
+ * @summary Declares audit tracking on a contract model property.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export function audit(model: Constructor<Model<boolean>>) {
   const meta: AuditMetadata = {
     class: model,
@@ -235,6 +283,16 @@ export function audit(model: Constructor<Model<boolean>>) {
   );
 }
 
+/**
+ * @description Creates metadata assigning the GTIN owner on record creation.
+ * @summary Creates metadata assigning the GTIN owner on record creation.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function createAssignGtinOwnerHandler<
   M extends Model,
   R extends Repo<M>,
@@ -263,6 +321,16 @@ export async function createAssignGtinOwnerHandler<
   );
 }
 
+/**
+ * @description Handles GTIN owner cleanup when a record is deleted.
+ * @summary Handles GTIN owner cleanup when a record is deleted.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function deleteAssignGtinOwnerHandler<
   M extends Model,
   R extends Repo<M>,
@@ -288,6 +356,11 @@ export async function deleteAssignGtinOwnerHandler<
   );
 }
 
+/**
+ * @description Declares ownership assignment metadata for a product contract property.
+ * @summary Declares ownership assignment metadata for a product contract property.
+ * @returns {any} The resulting value.
+ */
 export function assignProductOwner() {
   return apply(
     onCreate(createAssignGtinOwnerHandler as any, {}),

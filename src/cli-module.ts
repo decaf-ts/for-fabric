@@ -27,6 +27,7 @@ import {
   getContractStartCommand,
   compileWithTsconfigOverrides,
 } from "./cli-utils";
+import "./shared/overrides";
 import ts from "typescript";
 import {
   extractCollections as exCollections,
@@ -35,7 +36,6 @@ import {
   writeCollectionDesignDocs,
 } from "./client/collections/index";
 import { CouchDBDesignDoc, CreateIndexRequest } from "@decaf-ts/for-couchdb";
-import { isPrivate, isShared, mirroredAt } from "./shared/introspection";
 
 const logger = Logging.for("fabric");
 
@@ -132,6 +132,7 @@ function buildSideEffectMatcher(extraPaths: string[]) {
       "/src/contracts/bootstrap",
       "/src/contracts/overrides",
       "/src/contracts/fabric-overrides",
+      "/src/shared/overrides",
       "/node_modules/@decaf-ts/",
     ];
 
@@ -611,9 +612,9 @@ const extractCollections = new Command()
 
     const injectableModels = models.filter(
       (model) =>
-        isShared(model) ||
-        isPrivate(model) ||
-        !!mirroredAt(model)
+        Model.isShared(model) ||
+        Model.isPrivate(model) ||
+        !!Model.mirroredAt(model)
     );
     if (!injectableModels.length) {
       log.info(
@@ -631,7 +632,7 @@ const extractCollections = new Command()
       }[] = await Promise.all(
         injectableModels.map(async (clazz) => {
           const tableName = Model.tableName(clazz);
-          const mirrorMeta = mirroredAt(clazz);
+          const mirrorMeta = Model.mirroredAt(clazz);
 
           console.log(tableName);
           const collections: Record<string, any> = {};
@@ -1032,6 +1033,11 @@ fabricCmd.addCommand(getCryptoMaterial);
 fabricCmd.addCommand(extractCollections);
 fabricCmd.addCommand(getCopyToPTP);
 
+/**
+ * @description CLI command module that exposes Fabric contract and deployment operations.
+ * @summary CLI command module that exposes Fabric contract and deployment operations.
+ * @returns {any} The resulting value.
+ */
 export default function fabric() {
   return fabricCmd;
 }

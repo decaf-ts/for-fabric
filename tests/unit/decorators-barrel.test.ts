@@ -3,10 +3,7 @@ import "reflect-metadata";
 
 import { Context } from "@decaf-ts/core";
 import { Model, model } from "@decaf-ts/decorator-validation";
-import { installFabricShared } from "../../src/shared/extensions";
 import type { PeerConfig } from "../../src/shared/types";
-
-installFabricShared();
 import * as barrel from "../../src/shared/decorators";
 import * as fabricDecorators from "../../src/shared/fabric-decorators";
 import * as mirrorDecorators from "../../src/shared/fabric-mirror-decorators";

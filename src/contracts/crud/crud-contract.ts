@@ -1,4 +1,5 @@
 import "../bootstrap";
+import "../../shared/overrides";
 import {
   FabricContextualizedArgs,
   FabricContractAdapter,
@@ -45,7 +46,6 @@ import {
 } from "../../shared/index";
 import { extractMspId } from "../../shared/decorators";
 import { PACKAGE_NAME, VERSION } from "../../version";
-import { mirroredAt } from "../../shared/introspection";
 
 FabricObject()(Date);
 /**
@@ -732,7 +732,7 @@ export abstract class FabricCrudContract<M extends Model>
   }
 
   protected ensureMirrorWritePermissions(ctx: FabricContractContext): void {
-    const mirrorMeta = mirroredAt(this.clazz);
+    const mirrorMeta = Model.mirroredAt(this.clazz);
     if (!mirrorMeta) return;
     if (!ctx || !ctx.get("allowMirroring")) return;
     if (mirrorMeta.allow && !mirrorMeta.allow(FabricCrudContract.adapter, ctx))

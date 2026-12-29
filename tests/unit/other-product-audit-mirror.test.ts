@@ -1,6 +1,5 @@
 import { it } from "@decaf-ts/for-testing";
-import { installFabricShared } from "../../src/shared/extensions";
-installFabricShared();
+import "../../src/shared/overrides";
 import { Model } from "@decaf-ts/decorator-validation";
 import { Paginator } from "@decaf-ts/core";
 import { OperationKeys, NotFoundError } from "@decaf-ts/db-decorators";
@@ -471,7 +470,15 @@ describe("OtherProduct shared audit + mirror coverage", () => {
     });
     const mirrorAuditIds = Object.keys(mirrorCollection)
       .filter((key) => key.startsWith("\x00audit\x00"))
-      .map((key) => key.replace(/^\x00audit\x00/, "").replace(/\x00$/, ""));
+      .map((key) => {
+        const prefix = "\x00audit\x00";
+        const withoutPrefix = key.startsWith(prefix)
+          ? key.slice(prefix.length)
+          : key;
+        return withoutPrefix.endsWith("\x00")
+          ? withoutPrefix.slice(0, -1)
+          : withoutPrefix;
+      });
     const readAllIds = auditIds
       .filter((id) => mirrorAuditIds.includes(id))
       .slice(0, 3);

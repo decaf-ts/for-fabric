@@ -1,6 +1,5 @@
 import { it } from "@decaf-ts/for-testing";
-import { installFabricShared } from "../../src/shared/extensions";
-installFabricShared();
+import "../../src/shared/overrides";
 import { Model, ModelArg } from "@decaf-ts/decorator-validation";
 import { NotFoundError, OperationKeys } from "@decaf-ts/db-decorators";
 import { Metadata } from "@decaf-ts/decoration";

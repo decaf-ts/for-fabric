@@ -1,3 +1,13 @@
+/**
+ * @description Fabric private/shared data decorator and handler factories
+ * @summary Provides the `@privateData()`, `@sharedData()`, `@submission()`, and
+ * collection resolver helpers plus the segregated-data lifecycle handlers.
+ * Ownership and mirror metadata are read through the static `Model.ownerOf` and
+ * `Model.mirroredAt` helpers restored by the shared overrides, and the decorator
+ * factories return their decorators directly on the import-time static contract
+ * with no separate setup step.
+ * @memberOf module:for-fabric.shared
+ */
 import {
   Adapter,
   UnsupportedError,
@@ -40,15 +50,22 @@ import {
 } from "./fabric-decorators";
 import { evalMirrorMetadata } from "./fabric-mirror-decorators";
 import { shouldAllowMirrorExecution } from "./fabric-decorator-helpers";
-import { mirroredAt, ownerOf } from "./introspection";
-import { installFabricShared } from "./extensions";
 
+/**
+ * @description Resolves the default Fabric collection name for a model
+ * @summary Combines the Pascal-cased model name with the Pascal-cased owning
+ * organization resolved from `mspId` or the model's `@ownedBy()` value via the
+ * static `Model.ownerOf` helper.
+ * @function ModelCollection
+ * @type {CollectionResolver}
+ * @memberOf module:for-fabric.shared
+ */
 export const ModelCollection: CollectionResolver = <M extends Model>(
   model: M | Constructor<M>,
   mspId?: string
 ) => {
   const orgName =
-    mspId || (typeof model !== "function" ? ownerOf(model) : undefined);
+    mspId || (typeof model !== "function" ? Model.ownerOf(model) : undefined);
   const constr = typeof model === "function" ? model : model.constructor;
   if (!orgName)
     throw new InternalError(
@@ -57,10 +74,19 @@ export const ModelCollection: CollectionResolver = <M extends Model>(
   return `${toPascalCase(constr.name)}${orgName ? toPascalCase(orgName) : ""}`;
 };
 
+/**
+ * @description Builds a collection resolver prefixed with a namespace
+ * @summary Returns a resolver that combines `namespace` with the Pascal-cased
+ * owning organization resolved from `mspId` or the model's `@ownedBy()` value.
+ * @param {string} namespace - The collection namespace prefix.
+ * @returns {CollectionResolver} The namespace-qualified collection resolver.
+ * @function NamespaceCollection
+ * @memberOf module:for-fabric.shared
+ */
 export function NamespaceCollection(namespace: string): CollectionResolver {
   return <M extends Model>(model: M | Constructor<M>, mspId?: string) => {
     const orgName =
-      mspId || (typeof model !== "function" ? ownerOf(model) : undefined);
+      mspId || (typeof model !== "function" ? Model.ownerOf(model) : undefined);
     const constr = typeof model === "function" ? model : model.constructor;
     if (!orgName)
       throw new InternalError(
@@ -70,12 +96,20 @@ export function NamespaceCollection(namespace: string): CollectionResolver {
   };
 }
 
+/**
+ * @description Resolves the implicit private collection name for a model
+ * @summary Builds `__<Organization>PrivateCollection` from `mspId` or the
+ * model's `@ownedBy()` value resolved through the static `Model.ownerOf` helper.
+ * @function ImplicitPrivateCollection
+ * @type {CollectionResolver}
+ * @memberOf module:for-fabric.shared
+ */
 export const ImplicitPrivateCollection: CollectionResolver = <M extends Model>(
   model: M | Constructor<M>,
   mspId?: string
 ) => {
   const orgName =
-    mspId || (typeof model !== "function" ? ownerOf(model) : undefined);
+    mspId || (typeof model !== "function" ? Model.ownerOf(model) : undefined);
   if (!orgName)
     throw new InternalError(
       `Model ${model.constructor.name} is not owned by any organization. did you use @ownedBy() (or provide the name)?`
@@ -83,6 +117,10 @@ export const ImplicitPrivateCollection: CollectionResolver = <M extends Model>(
   return `__${toPascalCase(orgName)}PrivateCollection`;
 };
 
+/**
+ * @description Metadata describing segregated data access for a Fabric model property.
+ * @summary Metadata describing segregated data access for a Fabric model property.
+ */
 export type SegregatedDataMetadata = {
   collections: string | CollectionResolver;
 };
@@ -94,6 +132,14 @@ export type SegregatedDataMetadata = {
  */
 export const SEGREGATED_COLLECTION_EXTRACTION_PRIORITY = 35;
 
+/**
+ * @description Applies segregation flags to data being persisted or read.
+ * @summary Applies segregation flags to data being persisted or read.
+ * @param {any} clazz - The clazz input.
+ * @param {any} collections - The collections input.
+ * @param {any} ctx - The ctx input.
+ * @returns {any} The resulting value.
+ */
 export function applySegregationFlags<M extends Model>(
   clazz: M,
   collections: string[],
@@ -116,13 +162,27 @@ export function applySegregationFlags<M extends Model>(
   }
 }
 
+/**
+ * @description Applies mirroring flags to a Fabric contract context
+ * @summary Resolves the model's mirror metadata through the static
+ * `Model.mirroredAt` helper and marks the context for mirror execution or
+ * bypass according to the configured MSP/condition and allow predicate.
+ * @template M The model type extending `Model`.
+ * @param {Adapter<any, any, any, any>} adapter - The active Fabric adapter.
+ * @param {Constructor<M>} clazz - The model constructor being processed.
+ * @param {string | undefined} msp - The resolved caller MSP ID.
+ * @param {FabricContractContext} ctx - The Fabric contract context to update.
+ * @returns {Promise<void>} Resolves after the context flags are applied.
+ * @function applyMirrorFlags
+ * @memberOf module:for-fabric.shared
+ */
 export async function applyMirrorFlags<M extends Model>(
   adapter: Adapter<any, any, any, any>,
   clazz: Constructor<M>,
   msp: string | undefined,
   ctx: FabricContractContext
 ) {
-  const mirrorMeta = mirroredAt(clazz);
+  const mirrorMeta = Model.mirroredAt(clazz);
   if (!mirrorMeta) return;
   if (!shouldAllowMirrorExecution(adapter, ctx, mirrorMeta)) return;
   if (!msp) return;
@@ -192,7 +252,7 @@ export async function extractSegregatedCollections<M extends Model>(
       : undefined;
 
   const msp =
-    m || ownerOf(model) || extractMspId(context.get("identity"));
+    m || Model.ownerOf(model) || extractMspId(context.get("identity"));
 
   if (!msp) {
     // Can't extract collections without MSP, will be caught by later handlers
@@ -247,6 +307,16 @@ export async function extractSegregatedCollections<M extends Model>(
   }
 }
 
+/**
+ * @description Marks a property as segregated data handling for create operations.
+ * @summary Marks a property as segregated data handling for create operations.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} keys - The keys input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function segregatedDataOnCreate<M extends Model>(
   this: Repository<M, any>,
   context: ContextOf<typeof this>,
@@ -264,7 +334,7 @@ export async function segregatedDataOnCreate<M extends Model>(
     );
 
   const msp =
-    ownerOf(model) ||
+    Model.ownerOf(model) ||
     extractMspId(
       context.get("identity") as string | ClientIdentity | undefined
     );
@@ -296,6 +366,16 @@ export async function segregatedDataOnCreate<M extends Model>(
   (context as FabricContractContext).writeTo(collection, keyStrings);
 }
 
+/**
+ * @description Marks a property as segregated data handling for read operations.
+ * @summary Marks a property as segregated data handling for read operations.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} keys - The keys input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function segregatedDataOnRead<M extends Model>(
   this: Repository<M, any>,
   context: Context<FabricFlags>,
@@ -318,7 +398,7 @@ export async function segregatedDataOnRead<M extends Model>(
       : undefined;
 
   const msp =
-    m || ownerOf(model) || extractMspId(context.get("identity"));
+    m || Model.ownerOf(model) || extractMspId(context.get("identity"));
   if (!msp)
     throw new ValidationError(
       `There's no assigned organization for model ${model.constructor.name}`
@@ -333,6 +413,17 @@ export async function segregatedDataOnRead<M extends Model>(
   (context as FabricContractContext).readFrom(collection);
 }
 
+/**
+ * @description Marks a property as segregated data handling for update operations.
+ * @summary Marks a property as segregated data handling for update operations.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @param {any} oldModel - The oldModel input.
+ * @returns {any} The resulting value.
+ */
 export async function segregatedDataOnUpdate<M extends Model>(
   this: Repository<M, any>,
   context: ContextOf<typeof this>,
@@ -352,7 +443,7 @@ export async function segregatedDataOnUpdate<M extends Model>(
     );
 
   const msp =
-    ownerOf(model) ||
+    Model.ownerOf(model) ||
     extractMspId(
       context.get("identity") as string | ClientIdentity | undefined
     );
@@ -383,6 +474,16 @@ export async function segregatedDataOnUpdate<M extends Model>(
   (context as FabricContractContext).writeTo(collection, keyStrings);
 }
 
+/**
+ * @description Marks a property as segregated data handling for delete operations.
+ * @summary Marks a property as segregated data handling for delete operations.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function segregatedDataOnDelete<
   M extends Model,
   R extends Repository<M, any>,
@@ -408,7 +509,7 @@ export async function segregatedDataOnDelete<
 
   const msp =
     m ||
-    ownerOf(model) ||
+    Model.ownerOf(model) ||
     extractMspId(
       context.get("identity") as string | ClientIdentity | undefined
     );
@@ -534,10 +635,20 @@ function segregated(
   };
 }
 
+/**
+ * @description Declares private-data metadata and lifecycle handlers for a model
+ * @summary Registers the `@privateData()` decoration for the given collection
+ * resolver or literal collection name. The decorator relies on the static
+ * Fabric overrides restored at import time; it returns its decoration factory
+ * directly with no separate setup step.
+ * @param {string | CollectionResolver} [collection=ImplicitPrivateCollection] - Private collection resolver or name.
+ * @returns {any} The decoration factory for the `@privateData()` helper.
+ * @function privateData
+ * @memberOf module:for-fabric.shared
+ */
 export function privateData(
   collection: string | CollectionResolver = ImplicitPrivateCollection
 ) {
-  installFabricShared();
   function privateData(collection: string | CollectionResolver) {
     return segregated(collection, FabricModelKeys.PRIVATE);
   }
@@ -550,8 +661,18 @@ export function privateData(
     .apply();
 }
 
+/**
+ * @description Declares shared-data metadata and lifecycle handlers for a model
+ * @summary Registers the `@sharedData()` decoration for the given collection
+ * resolver or literal collection name. The decorator relies on the static
+ * Fabric overrides restored at import time; it returns its decoration factory
+ * directly with no separate setup step.
+ * @param {string | CollectionResolver} collection - Shared collection resolver or name.
+ * @returns {any} The decoration factory for the `@sharedData()` helper.
+ * @function sharedData
+ * @memberOf module:for-fabric.shared
+ */
 export function sharedData(collection: string | CollectionResolver) {
-  installFabricShared();
   function sharedData(collection: string | CollectionResolver) {
     return segregated(collection, FabricModelKeys.SHARED);
   }
@@ -564,10 +685,20 @@ export function sharedData(collection: string | CollectionResolver) {
     .apply();
 }
 
+/**
+ * @description Declares the Fabric submission mode for a model
+ * @summary Stores a literal submission mode or resolver function under the
+ * Fabric submission metadata key. The mode is later read through the static
+ * `Model.submissionOf` helper restored by the shared overrides; no explicit
+ * installation call is needed.
+ * @param {SubmissionMode | SubmissionResolverFunction} [resolver="gateway"] - Literal submission mode or resolver function.
+ * @returns {PropertyDecorator | ClassDecorator} Metadata decorator applying the submission mode.
+ * @function submission
+ * @memberOf module:for-fabric.shared
+ */
 export function submission(
   resolver: SubmissionMode | SubmissionResolverFunction = "gateway"
 ) {
-  installFabricShared();
   const meta: ChaincodeMetadata<SubmissionMode> = { resolver };
   return metadata(FabricModelKeys.SUBMISSION, meta);
 }
