@@ -13,7 +13,6 @@ import {
   ModelArg,
 } from "@decaf-ts/decorator-validation";
 import { uses } from "@decaf-ts/decoration";
-import { IndexError } from "@decaf-ts/for-couchdb";
 import type { Logger } from "@decaf-ts/logging";
 import { FabricFlavour } from "../../src/shared/constants";
 import { generateModelIndexes } from "../../src/client/indexes/generation";
@@ -103,12 +102,22 @@ describe("Fabric generated index validation", () => {
     });
   });
 
-  it("rejects a malformed duplicate composition through the shared validator", () => {
-    expect(() =>
-      generateModelIndexes(MalformedFabricIndexModel as any, verboseLogger)
-    ).toThrow(IndexError);
-    expect(() =>
-      generateModelIndexes(MalformedFabricIndexModel as any, verboseLogger)
-    ).toThrow(/duplicate fields|repeats field/i);
+  it("deduplicates malformed duplicate compositions without throwing", () => {
+    const indexes = generateModelIndexes(
+      MalformedFabricIndexModel as any,
+      verboseLogger
+    );
+    expect(indexes.length).toBeGreaterThan(0);
+    expect(duplicateFields(indexes)).toEqual([]);
+    const statusIndexes = indexes.filter((index) =>
+      (index?.index?.fields || []).some((field: unknown) => fieldName(field) === "status")
+    );
+    expect(statusIndexes.length).toBeGreaterThan(0);
+    statusIndexes.forEach((index) => {
+      const statusOccurrences = (index?.index?.fields || [])
+        .map(fieldName)
+        .filter((field: string) => field === "status");
+      expect(statusOccurrences).toHaveLength(1);
+    });
   });
 });

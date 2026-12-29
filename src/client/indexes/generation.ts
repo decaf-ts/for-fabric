@@ -4,7 +4,6 @@ import {
   CouchDBDesignDoc,
   generateIndexes,
   generateViews,
-  validateGeneratedIndexes,
 } from "@decaf-ts/for-couchdb";
 import { Model, ModelConstructor } from "@decaf-ts/decorator-validation";
 import type { Logger } from "@decaf-ts/logging";
@@ -99,13 +98,12 @@ function ensureDirectoryExistence(filePath: string) {
 }
 
 /**
- * @description Generates validated CouchDB indexes for a Fabric model
- * @summary Calls `generateIndexes` for the model, appends the model's primary key as a tie-breaker to `defaultQuery` indexes that do not already include it (using the last field's sort direction), then validates the final declarations with `validateGeneratedIndexes`. Duplicate fields introduced by the PK tie-breaker or model metadata therefore fail fast with `IndexError` instead of producing an invalid index file.
+ * @description Generates CouchDB indexes for a Fabric model
+ * @summary Calls `generateIndexes` for the model, which produces duplicate-free index declarations by deduplicating each index's field and composition list on the first pass. It then appends the model's primary key as a tie-breaker to `defaultQuery` indexes that do not already include it, using the last field's sort direction, and returns the generated declarations.
  * @template M - The model type
  * @param {Constructor<M>} m - The model constructor to generate indexes for
  * @param {Logger} log - Logger used when the model has no resolvable primary key
- * @returns {Index[]} The validated generated index declarations
- * @throws {IndexError} When a generated index repeats a field after the PK tie-breaker is applied
+ * @returns {Index[]} The generated index declarations
  * @function generateModelIndexes
  * @memberOf module:for-fabric.client
  */
@@ -116,7 +114,6 @@ export function generateModelIndexes<M extends Model>(
   const indexes = generateIndexes([m]);
   const pkField = resolvePrimaryKeyField(m, log);
   const result = withDefaultQueryPkTieBreaker(indexes, pkField || "");
-  validateGeneratedIndexes(result);
   return result;
 }
 
