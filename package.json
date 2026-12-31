@@ -213,13 +213,13 @@
   "overrides": {
     "@decaf-ts/core": "$@decaf-ts/core",
     "open": "^11.0.4",
-    "glob": "^14.0.7",
+    "glob": "^15.0.14",
     "minimatch": "^11.0.10",
     "eslint": {
       "minimatch": "^11.0.10"
     },
     "dpdm": {
-      "glob": "^14.0.7",
+      "glob": "^15.0.14",
       "minimatch": "^11.0.10"
     },
     "typescript-eslint": {
@@ -227,7 +227,7 @@
     },
     "test-exclude": {
       ".": "^8.0.0",
-      "glob": "^14.0.7",
+      "glob": "^15.0.14",
       "minimatch": "^11.0.10"
     },
     "fabric-common": {
