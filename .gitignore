@@ -40,3 +40,6 @@
 /deployment/tests/infrastructure/sequence.txt
 /tmp/.claude/
 /.claude/
+
+workdocs/locks/*
+!workdocs/locks/.gitkeep

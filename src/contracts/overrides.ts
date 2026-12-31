@@ -179,9 +179,76 @@ export function fabricDateProperty(target: any, prop?: any): void {
   Property(prop, "string")(target, prop);
 }
 
+const FABRIC_OBJECT_PROPERTIES_METADATA = "fabric:object-properties";
+
+/**
+ * @description Maps a TypeScript design type to an Ajv-resolvable JSON schema fragment
+ * @summary Resolves the design type name from a constructor or string and maps it to a Fabric-compatible schema: primitives (`string`, `number`, `boolean`), `Date` to `{ type: "string" }`, `Array` to `{ type: "array", items: {} }`, `Object`/`Map` to `{ type: "object", additionalProperties: true }`, and any other class or value to `{ type: "object" }`. Returns `undefined` only when the design type itself is `undefined`, signalling the caller to fall back to `Property()`. This avoids emitting unresolvable `$ref` schemas such as `Object` or `Array`.
+ * @param {any} designType - The `design:type` metadata value (constructor, string name, or undefined)
+ * @returns {Record<string, any> | undefined} A JSON schema fragment, or `undefined` when no design type is present
+ * @function fabricPropertySchemaForDesignType
+ * @memberOf module:for-fabric.contracts
+ */
+function fabricPropertySchemaForDesignType(
+  designType: any
+): Record<string, any> | undefined {
+  const name =
+    typeof designType === "function"
+      ? designType.name
+      : typeof designType === "string"
+        ? designType
+        : undefined;
+
+  if (!name)
+    return typeof designType === "undefined" ? undefined : { type: "object" };
+
+  switch (name.toLowerCase()) {
+    case "string":
+      return { type: "string" };
+    case "number":
+      return { type: "number" };
+    case "boolean":
+      return { type: "boolean" };
+    case "date":
+      return { type: "string" };
+    case "array":
+      return { type: "array", items: {} };
+    case "object":
+    case "map":
+      return { type: "object", additionalProperties: true };
+    default:
+      return { type: "object" };
+  }
+}
+
+/**
+ * @description Stores a Fabric object-property schema on the target without overwriting an existing property entry
+ * @summary Reads the target's own `fabric:object-properties` metadata and merges the given schema under `prop`. If the property already has an entry, the existing metadata is left untouched and no rewrite occurs. Otherwise a new metadata object is defined with the added property schema.
+ * @param {any} target - Target prototype receiving the Fabric object-property metadata
+ * @param {any} prop - Property key whose schema is being stored
+ * @param {Record<string, any>} schema - JSON schema fragment for the property
+ * @returns {void}
+ * @function defineFabricObjectProperty
+ * @memberOf module:for-fabric.contracts
+ */
+function defineFabricObjectProperty(
+  target: any,
+  prop: any,
+  schema: Record<string, any>
+): void {
+  const existing =
+    Reflect.getOwnMetadata(FABRIC_OBJECT_PROPERTIES_METADATA, target) || {};
+  if (Object.prototype.hasOwnProperty.call(existing, prop)) return;
+  Reflect.defineMetadata(
+    FABRIC_OBJECT_PROPERTIES_METADATA,
+    { ...existing, [prop]: schema },
+    target
+  );
+}
+
 /**
  * @description Fabric-flavour column decorator that registers `fabric-contract-api` property metadata for a model field
- * @summary Creates a fresh `fabric-contract-api` `Property()` decorator for each decorated property. When the target already holds a `fabric:object-properties` schema for the property, that schema is preserved and no metadata is rewritten. Date design types are mapped to `{ type: "string" }` through {@link fabricDateProperty}; all other properties are handed to `Property()` so Fabric derives the name and schema from design metadata. When `prop` is undefined the decorator falls back to a direct `Property()` application.
+ * @summary Creates a fresh `fabric-contract-api` `Property()` decorator for each decorated property. When the target already holds a `fabric:object-properties` schema for the property, that schema is preserved and no metadata is rewritten. Date design types are mapped to `{ type: "string" }` through {@link fabricDateProperty}. All other defined design types are mapped to Ajv-resolvable schema fragments by {@link fabricPropertySchemaForDesignType} and stored via {@link defineFabricObjectProperty}: `string`/`number`/`boolean` primitives, `Date` to `{ type: "string" }`, `Array` to `{ type: "array", items: {} }`, `Object`/`Map` to `{ type: "object", additionalProperties: true }`, and custom classes to `{ type: "object" }`. This avoids unresolvable Fabric `$ref` schemas for non-primitive types. `Property()` is used only when the design type is undefined or in the `prop`-undefined fallback.
  * @param {any} target - Target prototype receiving the Fabric property metadata
  * @param {any} [prop] - Property key being decorated
  * @returns {void}
@@ -192,20 +259,47 @@ export function fabricDateProperty(target: any, prop?: any): void {
  *   autonumber
  *   participant D as fabricColumnProperty
  *   participant R as Reflect
+ *   participant S as fabricPropertySchemaForDesignType
  *   participant P as fabric-contract-api Property
  *   activate D
  *   alt prop undefined
  *     D->>P: Property()(target, prop)
+ *     activate P
+ *     P-->>D: metadata applied
+ *     deactivate P
  *   else existing schema for property
  *     D->>R: getOwnMetadata("fabric:object-properties", target)
+ *     activate R
  *     R-->>D: existing schema
+ *     deactivate R
  *     D-->>D: preserve existing schema
  *   else Date design type
  *     D->>R: getMetadata("design:type", target, prop)
+ *     activate R
  *     R-->>D: Date
+ *     deactivate R
  *     D->>P: fabricDateProperty(target, prop)
- *   else other design type
+ *     activate P
+ *     P-->>D: metadata applied
+ *     deactivate P
+ *   else defined design type
+ *     D->>R: getMetadata("design:type", target, prop)
+ *     activate R
+ *     R-->>D: designType
+ *     deactivate R
+ *     D->>S: fabricPropertySchemaForDesignType(designType)
+ *     activate S
+ *     S-->>D: schema
+ *     deactivate S
+ *     D->>R: defineMetadata("fabric:object-properties", schema, target)
+ *     activate R
+ *     R-->>D: metadata stored
+ *     deactivate R
+ *   else undefined design type
  *     D->>P: Property()(target, prop)
+ *     activate P
+ *     P-->>D: metadata applied
+ *     deactivate P
  *   end
  *   deactivate D
  */
@@ -216,12 +310,18 @@ export function fabricColumnProperty(target: any, prop?: any): void {
   }
 
   const existing =
-    Reflect.getOwnMetadata("fabric:object-properties", target) || {};
+    Reflect.getOwnMetadata(FABRIC_OBJECT_PROPERTIES_METADATA, target) || {};
   if (Object.prototype.hasOwnProperty.call(existing, prop)) return;
 
   const designType = Reflect.getMetadata("design:type", target, prop);
   if (designType === Date || designType?.name === "Date") {
     fabricDateProperty(target, prop);
+    return;
+  }
+
+  const schema = fabricPropertySchemaForDesignType(designType);
+  if (schema) {
+    defineFabricObjectProperty(target, prop, schema);
     return;
   }
 
