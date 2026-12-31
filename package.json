@@ -214,21 +214,21 @@
     "@decaf-ts/core": "$@decaf-ts/core",
     "open": "^11.0.4",
     "glob": "^14.0.7",
-    "minimatch": "^11.0.10",
+    "minimatch": "^11.0.25",
     "eslint": {
-      "minimatch": "^11.0.10"
+      "minimatch": "^11.0.25"
     },
     "dpdm": {
       "glob": "^14.0.7",
-      "minimatch": "^11.0.10"
+      "minimatch": "^11.0.25"
     },
     "typescript-eslint": {
-      "minimatch": "^11.0.10"
+      "minimatch": "^11.0.25"
     },
     "test-exclude": {
       ".": "^8.0.0",
       "glob": "^14.0.7",
-      "minimatch": "^11.0.10"
+      "minimatch": "^11.0.25"
     },
     "fabric-common": {
       "jsrsasign": "^11.1.0"
