@@ -156,7 +156,7 @@ describe("Fabric UUID global isolation", () => {
         IsolatedFabricModel.prototype
       );
       expect(props).toBeDefined();
-      expect(props.deliveredOn).toEqual({ $ref: "string:date" });
+      expect(props.deliveredOn).toEqual({ type: "string" });
 
       @model()
       class IsolatedDefaultDatedModel extends Model {

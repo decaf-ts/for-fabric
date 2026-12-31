@@ -6,13 +6,17 @@ import {
   PersistenceKeys,
   type UUIDMetadata,
 } from "@decaf-ts/core";
-import { required } from "@decaf-ts/decorator-validation";
+import {
+  required,
+  ValidationKeys,
+} from "@decaf-ts/decorator-validation";
 import {
   generated,
   onCreate,
   onUpdate,
   readonly,
 } from "@decaf-ts/db-decorators";
+import { Property } from "fabric-contract-api";
 import { FabricFlavour } from "../shared/constants";
 import { uuidFromSeed } from "./uuid";
 
@@ -160,6 +164,82 @@ export function fabricUuid(
     );
   if (!update) decorators.push(readonly());
   return apply(...decorators);
+}
+
+/**
+ * @description Registers the Fabric primitive schema metadata for date properties
+ * @summary Applies `fabric-contract-api` `Property(prop, "string")` metadata so date properties generate `{ type: "string" }` instead of an unresolvable `$ref: "string:date"`. Re-applying the same property metadata is idempotent.
+ * @param {any} target - Target prototype holding the property metadata
+ * @param {any} [prop] - Date property key
+ * @returns {void}
+ * @function fabricDateProperty
+ * @memberOf module:for-fabric.contracts
+ */
+export function fabricDateProperty(target: any, prop?: any): void {
+  Property(prop, "string")(target, prop);
+}
+
+/**
+ * @description Fabric-flavour column decorator that registers `fabric-contract-api` property metadata for a model field
+ * @summary Creates a fresh `fabric-contract-api` `Property()` decorator for each decorated property. When the target already holds a `fabric:object-properties` schema for the property, that schema is preserved and no metadata is rewritten. Date design types are mapped to `{ type: "string" }` through {@link fabricDateProperty}; all other properties are handed to `Property()` so Fabric derives the name and schema from design metadata. When `prop` is undefined the decorator falls back to a direct `Property()` application.
+ * @param {any} target - Target prototype receiving the Fabric property metadata
+ * @param {any} [prop] - Property key being decorated
+ * @returns {void}
+ * @function fabricColumnProperty
+ * @memberOf module:for-fabric.contracts
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant D as fabricColumnProperty
+ *   participant R as Reflect
+ *   participant P as fabric-contract-api Property
+ *   activate D
+ *   alt prop undefined
+ *     D->>P: Property()(target, prop)
+ *   else existing schema for property
+ *     D->>R: getOwnMetadata("fabric:object-properties", target)
+ *     R-->>D: existing schema
+ *     D-->>D: preserve existing schema
+ *   else Date design type
+ *     D->>R: getMetadata("design:type", target, prop)
+ *     R-->>D: Date
+ *     D->>P: fabricDateProperty(target, prop)
+ *   else other design type
+ *     D->>P: Property()(target, prop)
+ *   end
+ *   deactivate D
+ */
+export function fabricColumnProperty(target: any, prop?: any): void {
+  if (typeof prop === "undefined") {
+    Property()(target, prop as any);
+    return;
+  }
+
+  const existing =
+    Reflect.getOwnMetadata("fabric:object-properties", target) || {};
+  if (Object.prototype.hasOwnProperty.call(existing, prop)) return;
+
+  const designType = Reflect.getMetadata("design:type", target, prop);
+  if (designType === Date || designType?.name === "Date") {
+    fabricDateProperty(target, prop);
+    return;
+  }
+
+  Property()(target, prop);
+}
+
+/**
+ * @description Registers the Fabric-flavour `ValidationKeys.DATE` extension
+ * @summary Extends `ValidationKeys.DATE` for {@link FabricFlavour} with {@link fabricDateProperty} so date properties resolve to a Fabric primitive schema. The registration is idempotent and must run before Fabric models are defined or evaluated.
+ * @returns {void}
+ * @function registerFabricDateDecoration
+ * @memberOf module:for-fabric.contracts
+ */
+export function registerFabricDateDecoration(): void {
+  Decoration.flavouredAs(FabricFlavour)
+    .for(ValidationKeys.DATE)
+    .extend(fabricDateProperty as any)
+    .apply();
 }
 
 /**

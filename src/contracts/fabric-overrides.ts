@@ -7,13 +7,12 @@ import {
 import { PersistenceKeys, UnsupportedError } from "@decaf-ts/core";
 import { onCreate, onCreateUpdate } from "@decaf-ts/db-decorators";
 import { FabricFlavour } from "../shared/constants";
+import { Object as FabricObject } from "fabric-contract-api";
 import {
-  Property,
-  Property as FabricProperty,
-  Object as FabricObject,
-} from "fabric-contract-api";
-import { ValidationKeys } from "@decaf-ts/decorator-validation";
-import { registerFabricUuidDecoration } from "./overrides";
+  fabricColumnProperty,
+  registerFabricDateDecoration,
+  registerFabricUuidDecoration,
+} from "./overrides";
 
 /**
  * @description Sets the creator or updater field on a Fabric model from the transaction identity
@@ -73,20 +72,15 @@ Decoration.flavouredAs(FabricFlavour)
 
 Decoration.flavouredAs(FabricFlavour)
   .for(PersistenceKeys.COLUMN)
-  .extend(FabricProperty())
+  .extend(fabricColumnProperty as any)
   .apply();
 
 /**
- * @description Fabric-flavour extension for `ValidationKeys.DATE`
- * @summary Registers `fabric-contract-api` `Property(prop, "string:date")` metadata on date properties. The extension is applied immediately via `.apply()` so Fabric serializes date fields as strings.
+ * @description Registers the Fabric-flavour date decoration during module initialization
+ * @summary Bootstrap invokes {@link registerFabricDateDecoration} here so date properties register `fabric-contract-api` `Property(prop, "string")` metadata (`{ type: "string" }`) before models are defined or evaluated.
  * @memberOf module:for-fabric.contracts
  */
-Decoration.flavouredAs(FabricFlavour)
-  .for(ValidationKeys.DATE)
-  .extend(function fabricDate(target: any, prop?: any) {
-    Property(prop, "string:date")(target, prop);
-  } as any)
-  .apply();
+registerFabricDateDecoration();
 
 /**
  * @description Registers the Fabric-scoped UUID decoration during module initialization

@@ -10,7 +10,7 @@ import {
   getSortFields,
   warnScanProneMangoOperators,
 } from "@decaf-ts/for-couchdb";
-import { Model, ValidationKeys } from "@decaf-ts/decorator-validation";
+import { Model } from "@decaf-ts/decorator-validation";
 import { createHash } from "crypto";
 import { FabricContractFlags } from "./types";
 import { FabricContractContext } from "./ContractContext";
@@ -30,8 +30,6 @@ import {
 import {
   Context as Ctx,
   Object as FabricObject,
-  Property,
-  Property as FabricProperty,
 } from "fabric-contract-api";
 import { Logger, Logging } from "@decaf-ts/logging";
 import {
@@ -92,7 +90,11 @@ import { FabricContractPaginator } from "./FabricContractPaginator";
 import { MissingContextError } from "../shared/errors";
 import { SegregatedModel } from "../shared/index";
 import { FabricContractDispatch } from "./FabricContractDispatch";
-import { registerFabricUuidDecoration } from "./overrides";
+import {
+  fabricColumnProperty,
+  registerFabricDateDecoration,
+  registerFabricUuidDecoration,
+} from "./overrides";
 
 /**
  * @description Contextual arguments passed to Fabric contract operations.
@@ -2604,7 +2606,7 @@ export class FabricContractAdapter extends CouchDBAdapter<
 
   /**
    * @description Static method for decoration overrides
-   * @summary Overrides and extends decaf decoration with Fabric-specific functionality. It registers the Fabric `createdBy`, `updatedBy`, column, table, and `ValidationKeys.DATE` decorators; the DATE extension now applies its `fabric-contract-api` `Property(prop, "string:date")` metadata through `.apply()`. It also calls {@link registerFabricUuidDecoration} so `@uuid` resolves to the Fabric-scoped UUID strategy.
+   * @summary Overrides and extends decaf decoration with Fabric-specific functionality. It registers the Fabric `createdBy`, `updatedBy`, column, table, and `ValidationKeys.DATE` decorators; the DATE extension applies its `fabric-contract-api` `Property(prop, "string")` metadata through {@link registerFabricDateDecoration}. It also calls {@link registerFabricUuidDecoration} so `@uuid` resolves to the Fabric-scoped UUID strategy.
    * @static
    * @override
    * @return {void}
@@ -2637,15 +2639,10 @@ export class FabricContractAdapter extends CouchDBAdapter<
 
     Decoration.flavouredAs(FabricFlavour)
       .for(PersistenceKeys.COLUMN)
-      .extend(FabricProperty())
+      .extend(fabricColumnProperty as any)
       .apply();
 
-    Decoration.flavouredAs(FabricFlavour)
-      .for(ValidationKeys.DATE)
-      .extend(function fabricDate(target: any, prop?: any) {
-        Property(prop, "string:date")(target, prop);
-      } as any)
-      .apply();
+    registerFabricDateDecoration();
 
     registerFabricUuidDecoration();
 

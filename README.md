@@ -63,6 +63,7 @@ Documentation available [here](https://decaf-ts.github.io/for-fabric/)
    - Sequences: `adapter.Sequence(options)` creates the internal `FabricContractSequence` (world-state backed); `FabricContractSequence` and `CustomizableSequence` are internal implementation classes and are not re-exported from the contracts entrypoint.
    - `MigrationContract` is exported. An ERC20 sample exists under `src/contracts/erc20/` (`FabricERC20Contract`, `ERC20Token`, `ERC20Wallet`, `Allowance`), but the contracts entrypoint currently exports only its `contracts` array and `FabricStatement`; the sample classes are not re-exported from `@decaf-ts/for-fabric/contracts`.
    - Contract auth helpers: `hlfAllowIf`, `mspHandler`, `namespaceHandler`, `onlyMsp`, `onlyNamespaceRole`.
+   - Fabric-flavour decoration overrides exported from `./overrides`: `fabricUuid`, `fabricUuidCreateUpdateHandler`, `fabricUuidGenerator`, `registerFabricUuidDecoration`, and the date/column schema helpers `fabricDateProperty`, `fabricColumnProperty`, and `registerFabricDateDecoration`. The date helpers register `fabric-contract-api` `Property(prop, "string")` metadata (`{ type: "string" }`) for `@date` properties and `Date`-typed `@column` properties instead of an unresolvable `string:date` reference; `fabricColumnProperty` preserves an existing Fabric property schema for a field when present.
 
 4. **Bootstrap** (`@decaf-ts/for-fabric/contracts/bootstrap`):
    - Side-effect imports for core, decorator-validation, db-decorators, injectable-decorators, transactional-decorators, ui-decorators, for-couchdb, Fabric overrides, the shared layer, and contract overrides. The shared layer restores the Fabric `Model` statics/prototype helpers and the `"fabric"` segregation classifier at import time; no separate setup step is required. Importing `@decaf-ts/for-fabric/contracts` also runs this bootstrap before exporting contract APIs. `package.json#sideEffects` lists the bootstrap, Fabric override, shared override, shared index, and version entries that execute on import.
@@ -262,7 +263,7 @@ import "@decaf-ts/for-fabric/contracts/bootstrap";
 ### Defining a chaincode model
 
 ```ts
-import { model, ModelArg, required } from "@decaf-ts/decorator-validation";
+import { model, ModelArg, required, date } from "@decaf-ts/decorator-validation";
 import { pk, table } from "@decaf-ts/core";
 import { uses } from "@decaf-ts/decoration";
 import { FabricBaseModel, FabricFlavour, ownedBy } from "@decaf-ts/for-fabric/shared";
@@ -277,6 +278,9 @@ class Asset extends FabricBaseModel {
   @required()
   value!: string;
 
+  @date()
+  deliveredOn?: Date;
+
   @ownedBy()
   owner!: string;
 
@@ -285,6 +289,8 @@ class Asset extends FabricBaseModel {
   }
 }
 ```
+
+Date fields (`@date()` or `@column()` on a `Date` design type) register Fabric primitive `Property(prop, "string")` metadata that resolves to `{ type: "string" }`; they do not emit an unresolvable `$ref: "string:date"` during `fabric-contract-api` schema generation, while Decaf `@date` validation semantics stay unchanged. `@decaf-ts/for-fabric/contracts/bootstrap` (and `@decaf-ts/for-fabric/contracts`) registers these overrides at import time; `fabricDateProperty`, `fabricColumnProperty`, and `registerFabricDateDecoration` are exported from `@decaf-ts/for-fabric/contracts` for custom registration.
 
 ### CRUD contracts
 
